@@ -1,0 +1,94 @@
+services:
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.26
+    container_name: trapsig-elasticsearch
+    restart: unless-stopped
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - ES_JAVA_OPTS=-Xms1g -Xmx1g
+    ports:
+      - "127.0.0.1:9200:9200"
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:9200/_cluster/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+
+  logstash:
+    image: docker.elastic.co/logstash/logstash:8.19.26
+    container_name: trapsig-logstash
+    restart: unless-stopped
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    environment:
+      - LS_JAVA_OPTS=-Xms512m -Xmx512m
+    ports:
+      - "0.0.0.0:5044:5044"
+    volumes:
+      - ./elastic/logstash.yml:/usr/share/logstash/config/logstash.yml:ro
+      - ./elastic/logstash.conf:/usr/share/logstash/pipeline/logstash.conf:ro
+      - /var/lib/trapsig/certs:/certs:ro
+
+  admin-api:
+    build:
+      context: ./api
+    container_name: trapsig-admin-api
+    restart: unless-stopped
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    environment:
+      - TRAPSIG_ES_URL=http://elasticsearch:9200
+      - TRAPSIG_CERTS_DIR=/data/certs
+      - TRAPSIG_LAB_IP_FILE=/data/central_lab_ip
+      - TRAPSIG_DEVICES_DIR=/opt/trapsig/devices
+    ports:
+      - "192.168.56.10:8000:8000"
+    volumes:
+      - /var/lib/trapsig:/data
+      - ../devices:/opt/trapsig/devices:ro
+
+  sensor-api:
+    build:
+      context: ./api
+    container_name: trapsig-sensor-api
+    restart: unless-stopped
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    command: >
+      sh -c "python3 -c 'from pathlib import Path; from certs import ensure_ca_and_server_cert; ensure_ca_and_server_cert(Path(\"/data/certs\"))' &&
+      exec uvicorn sensor_app:app --host 0.0.0.0 --port 8443 --ssl-keyfile /data/certs/central.pkcs8.key --ssl-certfile /data/certs/central.crt"
+    environment:
+      - TRAPSIG_ES_URL=http://elasticsearch:9200
+      - TRAPSIG_CERTS_DIR=/data/certs
+      - TRAPSIG_LAB_IP_FILE=/data/central_lab_ip
+      - TRAPSIG_DEVICES_DIR=/opt/trapsig/devices
+      - TRAPSIG_INSTALL_DIR=/opt/trapsig/install/sensor
+      - TRAPSIG_SENSOR_FILES_DIR=/opt/trapsig/sensor
+    ports:
+      - "0.0.0.0:8443:8443"
+    volumes:
+      - /var/lib/trapsig:/data
+      - ../devices:/opt/trapsig/devices:ro
+      - ../install/sensor:/opt/trapsig/install/sensor:ro
+      - ../sensor:/opt/trapsig/sensor:ro
+
+  web:
+    build:
+      context: ./web
+    container_name: trapsig-web
+    restart: unless-stopped
+    depends_on:
+      - admin-api
+    environment:
+      - ADMIN_API_INTERNAL_URL=http://admin-api:8000
+    ports:
+      - "192.168.56.10:3000:3000"
+
+volumes:
+  es-data:

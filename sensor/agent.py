@@ -1,0 +1,214 @@
+"""Outbound-only TRAPSIG sensor agent (runs identically on Pi and Sensor VMs)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import signal
+import ssl
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+CONFIG_PATH = Path(os.environ.get("TRAPSIG_SENSOR_CONFIG", "/etc/trapsig/sensor.json"))
+STATE_DIR = Path(os.environ.get("TRAPSIG_STATE_DIR", "/var/lib/trapsig"))
+LOG_DIR = Path(os.environ.get("TRAPSIG_LOG_DIR", "/var/log/trapsig"))
+CONTAINER_NAME = "trapsig-device"
+DOCKER_NET = "trapsig-device"
+DOCKER_BRIDGE = "br-trapsig"
+
+
+def run_cmd(args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(args, check=check, capture_output=True, text=True)
+
+
+def detect_lab_ip(iface: str) -> str:
+    res = run_cmd(["ip", "-4", "-j", "addr", "show", "dev", iface], check=False)
+    if res.returncode != 0 or not res.stdout.strip():
+        return ""
+    data = json.loads(res.stdout)
+    for entry in data:
+        for addr in entry.get("addr_info", []):
+            ip = str(addr.get("local", ""))
+            if ip and not ip.startswith("169.254."):
+                return ip
+    return ""
+
+
+def read_memory_mb() -> tuple[int, int]:
+    info: dict[str, int] = {}
+    for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0].endswith(":"):
+            key = parts[0].rstrip(":")
+            if parts[1].isdigit():
+                info[key] = int(parts[1]) // 1024
+    total = info.get("MemTotal", 0)
+    avail = info.get("MemAvailable", 0)
+    return total, max(0, total - avail)
+
+
+def ensure_isolation_network() -> None:
+    inspect = run_cmd(["docker", "network", "inspect", DOCKER_NET], check=False)
+    if inspect.returncode != 0:
+        run_cmd([
+            "docker", "network", "create",
+            "--driver", "bridge",
+            "--subnet", "172.28.0.0/24",
+            "-o", f"com.docker.network.bridge.name={DOCKER_BRIDGE}",
+            DOCKER_NET,
+        ])
+
+    rules = [
+        ("DOCKER-USER", ["-i", DOCKER_BRIDGE, "-j", "DROP"], 1),
+        ("DOCKER-USER", ["-i", DOCKER_BRIDGE, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "RETURN"], 1),
+        ("INPUT", ["-i", DOCKER_BRIDGE, "-j", "DROP"], 1),
+        ("INPUT", ["-i", DOCKER_BRIDGE, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"], 1),
+    ]
+    for chain, spec, pos in rules:
+        chk = run_cmd(["iptables", "-C", chain, *spec], check=False)
+        if chk.returncode != 0:
+            run_cmd(["iptables", "-I", chain, str(pos), *spec])
+
+
+def running_device_info() -> tuple[str | None, str]:
+    res = run_cmd(
+        ["docker", "inspect", "-f", "{{.State.Running}}|{{index .Config.Labels \"trapsig.device\"}}", CONTAINER_NAME],
+        check=False,
+    )
+    if res.returncode != 0:
+        return None, "stopped"
+    parts = res.stdout.strip().split("|", 1)
+    is_running = parts[0].lower() == "true"
+    dev = parts[1] if len(parts) > 1 and parts[1] else None
+    return dev, ("running" if is_running else "stopped")
+
+
+def start_device_container(
+    sensor_id: str,
+    device_id: str,
+    lab_ip: str,
+    settings: dict[str, Any],
+) -> None:
+    ensure_isolation_network()
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    os.chown(LOG_DIR, 1000, 1000)
+    os.chmod(LOG_DIR, 0o755)
+    settings_file = STATE_DIR / "effective_settings.yaml"
+    settings_file.write_text(yaml.safe_dump(settings, sort_keys=False), encoding="utf-8")
+
+    run_cmd(["docker", "rm", "-f", CONTAINER_NAME], check=False)
+
+    cmd = [
+        "docker", "run", "-d",
+        "--name", CONTAINER_NAME,
+        "--restart", "unless-stopped",
+        "--network", DOCKER_NET,
+        "--dns", "127.0.0.1",
+        "--cap-drop", "ALL",
+        "--sysctl", "net.ipv4.ip_unprivileged_port_start=0",
+        "--read-only",
+        "--tmpfs", "/tmp:rw,noexec,nosuid,size=32m",
+        "--label", f"trapsig.device={device_id}",
+        "-v", f"{settings_file}:/app/effective_settings.yaml:ro",
+        "-v", f"{LOG_DIR}:/var/log/trapsig",
+        "-e", "TRAPSIG_SETTINGS_FILE=/app/effective_settings.yaml",
+        "-e", f"TRAPSIG_SENSOR_ID={sensor_id}",
+        "-e", f"TRAPSIG_DEVICE_IP={lab_ip}",
+        "-e", "TRAPSIG_LOG_FILE=/var/log/trapsig/events.jsonl",
+    ]
+    for svc in settings.get("services", []):
+        port = int(svc["port"])
+        proto = str(svc.get("transport", "tcp")).lower()
+        cmd.extend(["-p", f"{lab_ip}:{port}:{port}/{proto}"])
+
+    cmd.append(f"trapsig/{device_id}:latest")
+    run_cmd(cmd)
+
+
+def stop_device_container() -> None:
+    run_cmd(["docker", "rm", "-f", CONTAINER_NAME], check=False)
+
+
+def post_heartbeat(cfg: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    url = cfg["central_url"].rstrip("/") + "/api/sensors/heartbeat"
+    ctx = ssl.create_default_context(cafile=cfg["ca_crt"])
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {cfg['token']}",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, context=ctx, timeout=5) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def settings_digest(device_id: str | None, lab_ip: str, settings: dict[str, Any] | None) -> str:
+    blob = json.dumps({"d": device_id, "ip": lab_ip, "s": settings}, sort_keys=True)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def main() -> int:
+    if not CONFIG_PATH.exists():
+        print(f"Missing sensor config: {CONFIG_PATH}", file=sys.stderr)
+        return 1
+    cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    sensor_id = cfg["sensor_id"]
+    iface = cfg["lab_iface"]
+    arch = "arm64" if platform.machine() in ("aarch64", "arm64") else "amd64"
+
+    stop_flag = False
+
+    def _stop(_sig: int, _frame: Any) -> None:
+        nonlocal stop_flag
+        stop_flag = True
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+
+    applied_digest = ""
+    while not stop_flag:
+        lab_ip = detect_lab_ip(iface)
+        mem_total, mem_used = read_memory_mb()
+        cur_dev, cur_status = running_device_info()
+        hb_payload = {
+            "sensor_id": sensor_id,
+            "lab_ip": lab_ip,
+            "arch": arch,
+            "memory_total_mb": mem_total,
+            "memory_used_mb": mem_used,
+            "running_device": cur_dev,
+            "device_status": cur_status,
+        }
+        try:
+            resp = post_heartbeat(cfg, hb_payload)
+            desired = resp.get("desired_device")
+            settings = resp.get("settings")
+            if desired and settings and lab_ip:
+                want_digest = settings_digest(desired, lab_ip, settings)
+                if cur_dev != desired or cur_status != "running" or want_digest != applied_digest:
+                    start_device_container(sensor_id, desired, lab_ip, settings)
+                    applied_digest = want_digest
+            elif not desired and cur_dev is not None:
+                stop_device_container()
+                applied_digest = ""
+        except (urllib.error.URLError, TimeoutError, subprocess.CalledProcessError, OSError) as exc:
+            print(f"Heartbeat/reconcile error: {exc}", file=sys.stderr)
+        time.sleep(2.5)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

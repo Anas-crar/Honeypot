@@ -65,3 +65,16 @@ All results below are **tested by the owner on hardware** unless explicitly mark
     - **Main PC (16 GB):** With 4 VMs + Elastic + Logstash running, `Available Physical Memory` measured `2,241 MB` initially, `2,605 MB`, and **`4,465 MB`** (`~4.36 GB`) after host memory settled (target: `>= 2.5 GB` free).
     - **Pi (4 GB):** `264 MiB` used at idle with `stage0-echo` container (target: `< 1.5 GB` under simulator load; load test in Stage 1/2).
     - **Decision:** Keep Logstash (**Option B**) for now, with Logstash removal (`Filebeat -> Elasticsearch`) kept as the documented fallback if memory tightens once FastAPI + Next.js run.
+
+## Stage 1 Architecture & Verification Decisions (Dec 6, 2026)
+- **Central Host-Only static IP:** `192.168.56.10/24` on `enp0s8`. `trapsig-web` (`:3000`) and `trapsig-admin-api` (`:8000`) bind strictly to `192.168.56.10`.
+- **Sensor API & Logstash isolation:** `trapsig-sensor-api` (`0.0.0.0:8443`, TLS) handles `/api/sensors/join` (one-time expiring code) and `/api/sensors/heartbeat` (bearer token); `trapsig-logstash` (`0.0.0.0:5044`) requires mTLS (`ssl_enabled => true`, `ssl_client_authentication => "required"`).
+- **Python 3.13 strict X.509 (`VERIFY_X509_STRICT`):** Internal CA, server, and client certificates generated in `central/api/certs.py` include `SubjectKeyIdentifier` and `AuthorityKeyIdentifier` extensions.
+- **Zero-duplicate buffering:** Filebeat `8.19.26` uses `queue.disk` (`512MB`) and Logstash indexes into `trapsig-events-YYYY.MM.dd` with `document_id => "%{event_id}"`.
+- **Stage 1 hardware verification (owner-tested on Main PC + Pi 4B):**
+  - Central `doctor.sh`: `7 passed, 0 failed`.
+  - Pi `doctor.sh`: `9 passed, 0 failed` (including outbound & DNS block checks inside `trapsig-device`).
+  - Live HTTP/login visit from Main PC (`10.113.137.48`) to Pi (`10.113.137.88`): `event_time 17:23:44.024855Z` -> `received_time 17:23:47.268Z` (`~3.24 s`).
+  - Offline Logstash buffering (`/offline-test-1..3`): 3/3 delivered after restart with zero duplicates (`_id == event_id`).
+  - Unauthenticated rejection: Logstash `:5044` raised `TLSV13_ALERT_CERTIFICATE_REQUIRED`; Sensor API `:8443` returned `401 Unauthorized`; `:3000` and `:8000` refused from Pi.
+  - **Not tested:** Live visit from the physical Fedora attacker PC (deferred per owner instruction).

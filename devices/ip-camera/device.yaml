@@ -1,0 +1,22 @@
+id: ip-camera
+name: Network Camera
+vendor: Kestrel Vision
+model: KV-240HD
+firmware: 2.4.1-r19
+serial: KV240-88412
+hostname: kv240-cam
+services:
+  - name: http
+    transport: tcp
+    port: 80
+  - name: rtsp
+    transport: tcp
+    port: 554
+credentials:
+  username: admin
+  password: camera123
+limits:
+  max_body_bytes: 4096
+  max_header_bytes: 4096
+  connection_timeout_s: 10
+  max_conns_per_ip: 20

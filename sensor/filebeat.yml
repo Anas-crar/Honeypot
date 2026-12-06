@@ -1,0 +1,18 @@
+filebeat.inputs:
+  - type: filestream
+    id: trapsig-events
+    paths:
+      - /var/log/trapsig/events.jsonl
+    parsers:
+      - ndjson:
+          keys_under_root: true
+          add_error_key: true
+
+queue.disk:
+  max_size: 512MB
+
+output.logstash:
+  hosts: ["central.trapsig.internal:5044"]
+  ssl.certificate_authorities: ["/etc/trapsig/certs/ca.crt"]
+  ssl.certificate: "/etc/trapsig/certs/client.crt"
+  ssl.key: "/etc/trapsig/certs/client.key"

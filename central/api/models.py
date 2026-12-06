@@ -1,0 +1,57 @@
+"""Pydantic models for Central Admin and Sensor APIs."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+
+class JoinCodeCreateRequest(BaseModel):
+    sensor_id: str = Field(pattern=r"^(pi|vm-a|vm-b|vm-c)$")
+    central_lab_ip: str | None = Field(default=None, max_length=64)
+
+
+class JoinCodeResponse(BaseModel):
+    sensor_id: str
+    code: str
+    expires_at: str
+    central_lab_ip: str
+    fingerprint: str
+    join_command: str
+
+
+class SensorJoinRequest(BaseModel):
+    code: str = Field(min_length=8, max_length=64)
+    arch: str = Field(default="unknown", max_length=32)
+    lab_ip: str = Field(default="", max_length=64)
+
+
+class SensorJoinResponse(BaseModel):
+    sensor_id: str
+    token: str
+    ca_crt: str
+    client_crt: str
+    client_key: str
+    logstash_host: str
+    logstash_port: int
+
+
+class SensorHeartbeatRequest(BaseModel):
+    sensor_id: str = Field(pattern=r"^(pi|vm-a|vm-b|vm-c)$")
+    lab_ip: str = Field(max_length=64)
+    arch: str = Field(default="unknown", max_length=32)
+    memory_total_mb: int = Field(default=0, ge=0)
+    memory_used_mb: int = Field(default=0, ge=0)
+    running_device: str | None = Field(default=None, max_length=64)
+    device_status: str = Field(default="stopped", max_length=32)
+
+
+class SensorHeartbeatResponse(BaseModel):
+    desired_device: str | None
+    settings: dict[str, Any] | None
+
+
+class AssignDeviceRequest(BaseModel):
+    device_id: str | None = Field(default=None, max_length=64)
+    overrides: dict[str, Any] = Field(default_factory=dict)
