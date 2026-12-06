@@ -50,5 +50,5 @@ sudo chown 1000:1000 /var/lib/trapsig/certs/central.pkcs8.key
 sudo chmod 600 /var/lib/trapsig/certs/central.pkcs8.key
 
 echo "[6/6] Starting Central stack..."
-sudo docker compose up -d
+sudo docker compose up -d --force-recreate
 echo "Central setup complete. Dashboard: http://${HOST_ONLY_IP}:3000 (Lab IP: ${LAB_IP})"

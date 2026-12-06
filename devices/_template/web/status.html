@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>{{VENDOR}} {{MODEL}} - Status</title>
+  <style>
+    body { margin: 0; font-family: Arial, sans-serif; background: #14191f; color: #e2e8f0; padding: 24px; }
+    .wrap { max-width: 720px; margin: 0 auto; background: #1d242d; border: 1px solid #303c4a; padding: 20px; }
+    header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #303c4a; padding-bottom: 12px; margin-bottom: 16px; }
+    h1 { margin: 0; font-size: 18px; }
+    dl { margin: 0; display: grid; grid-template-columns: 120px 1fr; gap: 8px; font-size: 13px; }
+    dt { color: #94a3b8; }
+    dd { margin: 0; font-family: monospace; }
+    a { color: #93c5fd; text-decoration: none; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>{{VENDOR}} {{MODEL}}</h1>
+      <a href="/logout">Sign Out</a>
+    </header>
+    <dl>
+      <dt>Firmware</dt><dd>{{FIRMWARE}}</dd>
+      <dt>Serial</dt><dd>{{SERIAL}}</dd>
+      <dt>Hostname</dt><dd>{{HOSTNAME}}</dd>
+      <dt>Lab IP</dt><dd>{{DEVICE_IP}}</dd>
+    </dl>
+  </div>
+</body>
+</html>

@@ -52,6 +52,23 @@ def merge_settings(base: dict[str, Any], overrides: dict[str, Any]) -> dict[str,
     return merged
 
 
+def apply_settings_patch(existing_overrides: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    """Merge dashboard form edits (hostname, serial, username, password) into sensor overrides."""
+    merged = {k: (dict(v) if isinstance(v, dict) else v) for k, v in existing_overrides.items()}
+    for key in ("hostname", "serial"):
+        val = (patch.get(key) or "").strip()
+        if val:
+            merged[key] = val
+    creds = dict(merged.get("credentials") or {})
+    for ckey in ("username", "password"):
+        val = (patch.get(ckey) or "").strip()
+        if val:
+            creds[ckey] = val
+    if creds:
+        merged["credentials"] = creds
+    return merged
+
+
 class BaseStore:
     """Common operations for join codes, sensors, system logs, and events."""
 
@@ -78,8 +95,30 @@ class BaseStore:
     def assign_device(self, sensor_id: str, device_id: str | None, overrides: dict[str, Any]) -> dict[str, Any] | None:
         raise NotImplementedError
 
+    def update_settings(self, sensor_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
+        raise NotImplementedError
+
     def list_sensors(self) -> list[dict[str, Any]]:
         raise NotImplementedError
+
+    def list_devices(self) -> list[dict[str, Any]]:
+        devices: list[dict[str, Any]] = []
+        if not self.devices_dir.exists():
+            return devices
+        for child in sorted(self.devices_dir.iterdir()):
+            if not child.is_dir() or child.name.startswith("_"):
+                continue
+            cfg = load_device_yaml(child.name, self.devices_dir)
+            if not cfg:
+                continue
+            devices.append({
+                "id": str(cfg.get("id", child.name)),
+                "name": str(cfg.get("name", child.name)),
+                "vendor": str(cfg.get("vendor", "")),
+                "model": str(cfg.get("model", "")),
+                "services": cfg.get("services", []),
+            })
+        return devices
 
     def record_system_event(self, kind: str, sensor_id: str, message: str, details: dict[str, Any] | None = None) -> None:
         raise NotImplementedError
@@ -103,7 +142,11 @@ class BaseStore:
         base = load_device_yaml(str(device_id), self.devices_dir)
         if base is None:
             return None
-        return merge_settings(base, sensor_doc.get("overrides") or {})
+        eff = merge_settings(base, sensor_doc.get("overrides") or {})
+        lab_mac = str(sensor_doc.get("lab_mac", "")).strip()
+        if lab_mac:
+            eff["device_mac"] = lab_mac
+        return eff
 
 
 class InMemoryStore(BaseStore):
@@ -143,6 +186,7 @@ class InMemoryStore(BaseStore):
             "token_hash": hash_token(token),
             "arch": arch,
             "lab_ip": lab_ip,
+            "lab_mac": existing.get("lab_mac", ""),
             "desired_device": desired,
             "overrides": existing.get("overrides") or {},
             "running_device": None,
@@ -170,6 +214,7 @@ class InMemoryStore(BaseStore):
         prev_dev = doc.get("running_device")
         doc.update({
             "lab_ip": payload["lab_ip"],
+            "lab_mac": payload.get("lab_mac", doc.get("lab_mac", "")),
             "arch": payload["arch"],
             "memory_total_mb": payload["memory_total_mb"],
             "memory_used_mb": payload["memory_used_mb"],
@@ -190,6 +235,14 @@ class InMemoryStore(BaseStore):
         doc["desired_device"] = device_id
         doc["overrides"] = overrides
         self.record_system_event("device_assigned", sensor_id, f"Assigned {device_id} to {sensor_id}")
+        return doc
+
+    def update_settings(self, sensor_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
+        doc = self.sensors.get(sensor_id)
+        if not doc:
+            return None
+        doc["overrides"] = apply_settings_patch(doc.get("overrides") or {}, patch)
+        self.record_system_event("device_settings", sensor_id, f"Updated settings overrides on {sensor_id}")
         return doc
 
     def list_sensors(self) -> list[dict[str, Any]]:
@@ -314,6 +367,7 @@ class ElasticsearchStore(BaseStore):
             "token_hash": hash_token(token),
             "arch": arch,
             "lab_ip": lab_ip,
+            "lab_mac": existing.get("lab_mac", ""),
             "desired_device": desired,
             "overrides": existing.get("overrides") or {},
             "running_device": None,
@@ -343,6 +397,7 @@ class ElasticsearchStore(BaseStore):
         prev_dev = doc.get("running_device")
         updates = {
             "lab_ip": payload["lab_ip"],
+            "lab_mac": payload.get("lab_mac", doc.get("lab_mac", "")),
             "arch": payload["arch"],
             "memory_total_mb": payload["memory_total_mb"],
             "memory_used_mb": payload["memory_used_mb"],
@@ -372,6 +427,22 @@ class ElasticsearchStore(BaseStore):
         doc["desired_device"] = device_id
         doc["overrides"] = overrides
         self.record_system_event("device_assigned", sensor_id, f"Assigned {device_id} to {sensor_id}")
+        return doc
+
+    def update_settings(self, sensor_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
+        try:
+            doc = self.es.get(index=SENSORS_INDEX, id=sensor_id)["_source"]
+        except Exception:
+            return None
+        merged = apply_settings_patch(doc.get("overrides") or {}, patch)
+        self.es.update(
+            index=SENSORS_INDEX,
+            id=sensor_id,
+            doc={"overrides": merged},
+            refresh="wait_for",
+        )
+        doc["overrides"] = merged
+        self.record_system_event("device_settings", sensor_id, f"Updated settings overrides on {sensor_id}")
         return doc
 
     def list_sensors(self) -> list[dict[str, Any]]:

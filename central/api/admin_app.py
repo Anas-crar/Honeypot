@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from certs import ensure_ca_and_server_cert
-from models import AssignDeviceRequest, JoinCodeCreateRequest, JoinCodeResponse
+from models import AssignDeviceRequest, JoinCodeCreateRequest, JoinCodeResponse, SensorSettingsRequest
 from store import BaseStore, ElasticsearchStore
 
 CERTS_DIR = Path(os.environ.get("TRAPSIG_CERTS_DIR", "/data/certs"))
@@ -107,6 +107,10 @@ def create_admin_app(store: BaseStore | None = None, certs_dir: Path | None = No
 
         return StreamingResponse(gen(), media_type="text/event-stream")
 
+    @app.get("/api/devices")
+    def list_devices() -> dict[str, Any]:
+        return {"devices": active_store.list_devices()}
+
     @app.get("/api/sensors")
     def list_sensors() -> dict[str, Any]:
         return {"sensors": active_store.list_sensors()}
@@ -128,10 +132,26 @@ def create_admin_app(store: BaseStore | None = None, certs_dir: Path | None = No
 
     @app.post("/api/sensors/{sensor_id}/assign")
     def assign_device(sensor_id: str, body: AssignDeviceRequest) -> dict[str, Any]:
+        if body.device_id is not None:
+            valid_ids = {d["id"] for d in active_store.list_devices()}
+            if body.device_id not in valid_ids:
+                raise HTTPException(status_code=400, detail="Unknown device_id")
         updated = active_store.assign_device(sensor_id, body.device_id, body.overrides)
         if updated is None:
             raise HTTPException(status_code=404, detail="Sensor not found")
         return {"sensor_id": sensor_id, "desired_device": updated.get("desired_device")}
+
+    @app.post("/api/sensors/{sensor_id}/settings")
+    def update_sensor_settings(sensor_id: str, body: SensorSettingsRequest) -> dict[str, Any]:
+        updated = active_store.update_settings(sensor_id, body.model_dump())
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Sensor not found")
+        return {
+            "sensor_id": sensor_id,
+            "desired_device": updated.get("desired_device"),
+            "overrides": updated.get("overrides", {}),
+            "effective_settings": active_store.effective_settings(updated),
+        }
 
     return app
 

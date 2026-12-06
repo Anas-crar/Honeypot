@@ -1,8 +1,10 @@
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("install", "start", "stop", "status", "doctor", "uninstall")]
+    [ValidateSet("install", "add-sensor", "start", "stop", "status", "doctor", "uninstall")]
     [string]$Action = "status",
     [string]$BaseVm = "stage0-test",
+    [ValidateSet("vm-a", "vm-b", "vm-c")]
+    [string]$SensorId = "vm-a",
     [string]$SshUser = "debian",
     [switch]$DeleteVMs
 )
@@ -12,6 +14,11 @@ $VBox = "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $CentralVm = "trapsig-central"
 $CentralHostOnlyIp = "192.168.56.10"
+$SensorHostOnlyIps = @{
+    "vm-a" = "192.168.56.11"
+    "vm-b" = "192.168.56.12"
+    "vm-c" = "192.168.56.13"
+}
 
 function Require-VBox {
     if (-not (Test-Path $VBox)) {
@@ -44,15 +51,45 @@ function Ensure-HostOnly {
     return $ifName
 }
 
-function Find-CentralSshIp {
-    if (Test-Connection -ComputerName $CentralHostOnlyIp -Count 1 -Quiet -ErrorAction SilentlyContinue) {
-        return $CentralHostOnlyIp
+function Find-VmSshIp([string]$VmName, [string]$PreferredStaticIp) {
+    if (Test-Connection -ComputerName $PreferredStaticIp -Count 1 -Quiet -ErrorAction SilentlyContinue) {
+        return $PreferredStaticIp
     }
     101..115 | ForEach-Object { ping -n 1 -w 150 "192.168.56.$_" | Out-Null }
-    $mac = ((& $VBox showvminfo $CentralVm --machinereadable | Select-String '^macaddress2=') -replace '.*="(.*)"','$1') -replace '(..)','$1-' -replace '-$',''
+    $mac = ((& $VBox showvminfo $VmName --machinereadable | Select-String '^macaddress2=') -replace '.*="(.*)"','$1') -replace '(..)','$1-' -replace '-$',''
     $nbr = Get-NetNeighbor -AddressFamily IPv4 | Where-Object { $_.IPAddress -like "192.168.56.*" -and $_.LinkLayerAddress -eq $mac } | Select-Object -First 1
     if ($nbr) { return $nbr.IPAddress }
     return $null
+}
+
+function Ensure-VmRunning([string]$VmName, [int]$MemoryMb, [int]$Cpus) {
+    $hostOnly = Ensure-HostOnly
+    $wifi = Get-WifiAdapter
+    if (-not $wifi) { throw "Connect to your lab Wi-Fi network before running this command." }
+
+    $vms = & $VBox list vms
+    if (-not ($vms -match [regex]::Escape("`"$VmName`""))) {
+        Write-Host "Cloning $VmName from $BaseVm ..."
+        & $VBox clonevm $BaseVm --name $VmName --register
+        & $VBox modifyvm $VmName --memory $MemoryMb --cpus $Cpus `
+            --nic1 bridged --bridgeadapter1 $wifi.InterfaceDescription --nicpromisc1 allow-all `
+            --nic2 hostonly --hostonlyadapter2 $hostOnly
+    }
+
+    $running = & $VBox list runningvms
+    if (-not ($running -match [regex]::Escape("`"$VmName`""))) {
+        & $VBox startvm $VmName --type headless
+    }
+}
+
+function Wait-ForSsh([string]$VmName, [string]$PreferredStaticIp) {
+    Write-Host "Waiting for SSH on $VmName ..."
+    for ($i = 0; $i -lt 30; $i++) {
+        $sshIp = Find-VmSshIp $VmName $PreferredStaticIp
+        if ($sshIp) { return $sshIp }
+        Start-Sleep 2
+    }
+    throw "Could not reach $VmName on Host-Only network."
 }
 
 function Invoke-Doctor {
@@ -85,53 +122,74 @@ switch ($Action) {
     "doctor" { Invoke-Doctor }
     "status" { & $VBox list vms; Write-Host "--- Running ---"; & $VBox list runningvms }
     "start" {
-        & $VBox startvm $CentralVm --type headless
+        $vms = & $VBox list vms
+        if ($vms -match [regex]::Escape("`"$CentralVm`"")) { & $VBox startvm $CentralVm --type headless }
+        foreach ($slot in $SensorHostOnlyIps.Keys) {
+            $vm = "trapsig-$slot"
+            if ($vms -match [regex]::Escape("`"$vm`"")) { & $VBox startvm $vm --type headless }
+        }
         Write-Host "Waiting for dashboard at http://${CentralHostOnlyIp}:3000 ..."
     }
     "stop" {
-        & $VBox controlvm $CentralVm acpipowerbutton
+        $running = & $VBox list runningvms
+        foreach ($slot in $SensorHostOnlyIps.Keys) {
+            $vm = "trapsig-$slot"
+            if ($running -match [regex]::Escape("`"$vm`"")) { & $VBox controlvm $vm acpipowerbutton }
+        }
+        if ($running -match [regex]::Escape("`"$CentralVm`"")) { & $VBox controlvm $CentralVm acpipowerbutton }
     }
     "uninstall" {
         if (-not $DeleteVMs) {
-            Write-Host "Pass -DeleteVMs after confirming you want to delete $CentralVm."
+            Write-Host "Pass -DeleteVMs after confirming you want to delete TRAPSIG VMs."
             exit 0
         }
-        $ans = Read-Host "Type DELETE to permanently remove $CentralVm"
+        $ans = Read-Host "Type DELETE to permanently remove $CentralVm and any trapsig-vm-* VMs"
         if ($ans -eq "DELETE") {
-            & $VBox controlvm $CentralVm poweroff 2>$null
-            Start-Sleep 2
-            & $VBox unregistervm $CentralVm --delete
-            Write-Host "Removed $CentralVm."
+            $vms = & $VBox list vms
+            foreach ($name in @($CentralVm, "trapsig-vm-a", "trapsig-vm-b", "trapsig-vm-c")) {
+                if ($vms -match [regex]::Escape("`"$name`"")) {
+                    & $VBox controlvm $name poweroff 2>$null
+                    Start-Sleep 2
+                    & $VBox unregistervm $name --delete
+                    Write-Host "Removed $name."
+                }
+            }
         }
+    }
+    "add-sensor" {
+        $vmName = "trapsig-$SensorId"
+        $staticIp = $SensorHostOnlyIps[$SensorId]
+        Ensure-VmRunning $vmName 1024 1
+        $sshIp = Wait-ForSsh $vmName $staticIp
+        Write-Host "Configuring Host-Only IP (${staticIp}) and SSH isolation on ${vmName} (${sshIp})..."
+        $remoteSetup = @"
+set -e
+cat <<EOF | sudo tee /etc/network/interfaces.d/enp0s8 >/dev/null
+auto enp0s8
+iface enp0s8 inet static
+    address ${staticIp}
+    netmask 255.255.255.0
+EOF
+sudo ip addr replace ${staticIp}/24 dev enp0s8 2>/dev/null || sudo ip addr add ${staticIp}/24 dev enp0s8 2>/dev/null || true
+sudo systemctl disable --now ssh.socket 2>/dev/null || true
+sudo systemctl enable ssh.service
+printf 'ListenAddress %s\nAddressFamily inet\n' '${staticIp}' | sudo tee /etc/ssh/sshd_config.d/99-trapsig.conf >/dev/null
+sudo systemctl restart ssh
+sudo systemctl disable --now avahi-daemon.socket avahi-daemon.service 2>/dev/null || true
+"@
+        $remoteOneLine = ($remoteSetup -replace "`r", "")
+        ssh -t "${SshUser}@${sshIp}" $remoteOneLine
+        Write-Host ""
+        Write-Host "=== Sensor VM ${vmName} ready ==="
+        Write-Host "1. Open http://${CentralHostOnlyIp}:3000/honeypots and generate a join code for ${SensorId}."
+        Write-Host "2. SSH in from Main PC:  ssh ${SshUser}@${staticIp}"
+        Write-Host "3. Paste the one-line python3 join command inside the SSH session."
     }
     "install" {
         Invoke-Doctor
-        $hostOnly = Ensure-HostOnly
-        $wifi = Get-WifiAdapter
-        if (-not $wifi) { throw "Connect to your lab Wi-Fi network before running install." }
+        Ensure-VmRunning $CentralVm 4096 2
+        $sshIp = Wait-ForSsh $CentralVm $CentralHostOnlyIp
 
-        $vms = & $VBox list vms
-        if (-not ($vms -match [regex]::Escape("`"$CentralVm`""))) {
-            Write-Host "Cloning $CentralVm from $BaseVm ..."
-            & $VBox clonevm $BaseVm --name $CentralVm --register
-            & $VBox modifyvm $CentralVm --memory 4096 --cpus 2 `
-                --nic1 bridged --bridgeadapter1 $wifi.InterfaceDescription --nicpromisc1 allow-all `
-                --nic2 hostonly --hostonlyadapter2 $hostOnly
-        }
-
-        $running = & $VBox list runningvms
-        if (-not ($running -match [regex]::Escape("`"$CentralVm`""))) {
-            & $VBox startvm $CentralVm --type headless
-        }
-
-        Write-Host "Waiting for SSH on $CentralVm ..."
-        $sshIp = $null
-        for ($i = 0; $i -lt 30; $i++) {
-            $sshIp = Find-CentralSshIp
-            if ($sshIp) { break }
-            Start-Sleep 2
-        }
-        if (-not $sshIp) { throw "Could not reach $CentralVm on Host-Only network." }
         Write-Host "Syncing TRAPSIG repository to ${SshUser}@${sshIp} ..."
         $tmpTar = Join-Path $env:TEMP "trapsig-sync.tar.gz"
         Push-Location $RepoRoot
@@ -146,7 +204,7 @@ switch ($Action) {
             Pop-Location
         }
         Write-Host "Running install/central/setup.sh inside $CentralVm ..."
-        ssh -t "${SshUser}@${sshIp}" "sudo mkdir -p /opt/trapsig && sudo rm -rf /opt/trapsig/* && sudo tar -xzf ~/trapsig-src.tar.gz -C /opt/trapsig && rm -f ~/trapsig-src.tar.gz && sudo chown -R ${SshUser}:${SshUser} /opt/trapsig && find /opt/trapsig -name '*.sh' -exec sed -i 's/\r$//' {} + && find /opt/trapsig -name '*.sh' -exec chmod +x {} + && bash /opt/trapsig/install/central/setup.sh /opt/trapsig"
+        ssh -t "${SshUser}@${sshIp}" "if [ -f /opt/trapsig/central/docker-compose.yml ]; then cd /opt/trapsig/central && sudo docker compose down; fi && sudo mkdir -p /opt/trapsig && sudo rm -rf /opt/trapsig/* && sudo tar -xzf ~/trapsig-src.tar.gz -C /opt/trapsig && rm -f ~/trapsig-src.tar.gz && sudo chown -R ${SshUser}:${SshUser} /opt/trapsig && find /opt/trapsig -name '*.sh' -exec sed -i 's/\r$//' {} + && find /opt/trapsig -name '*.sh' -exec chmod +x {} + && bash /opt/trapsig/install/central/setup.sh /opt/trapsig"
         if ($LASTEXITCODE -ne 0) { throw "Central setup failed inside $CentralVm." }
 
         $reg = Read-Host "Register Windows sign-in autostart task for ${CentralVm}? (y/N)"

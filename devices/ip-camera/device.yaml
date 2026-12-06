@@ -15,8 +15,18 @@ services:
 credentials:
   username: admin
   password: camera123
+camera:
+  device_name: Gate Cam 01
+  osd_label: ENTRY GATE
+  resolution: 1920x1080
+  fps: 25
+  bitrate_kbps: 2048
+  ntp_server: time.kestrel.local
 limits:
-  max_body_bytes: 4096
+  max_body_bytes: 16384
   max_header_bytes: 4096
   connection_timeout_s: 10
   max_conns_per_ip: 20
+  reboot_duration_s: 8
+  state_ttl_s: 3600
+  max_tracked_ips: 256

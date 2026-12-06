@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>{{VENDOR}} {{MODEL}} - Network</title>
+  <style>
+    body { margin: 0; font-family: Arial, sans-serif; background: #14191f; color: #e2e8f0; padding: 24px; }
+    .wrap { max-width: 880px; margin: 0 auto; background: #1d242d; border: 1px solid #303c4a; padding: 20px; }
+    header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #303c4a; padding-bottom: 12px; margin-bottom: 12px; }
+    h1 { margin: 0; font-size: 18px; }
+    .sub { color: #94a3b8; font-size: 12px; }
+    nav { display: flex; gap: 16px; border-bottom: 1px solid #303c4a; padding-bottom: 10px; margin-bottom: 16px; }
+    nav a { color: #94a3b8; text-decoration: none; font-size: 13px; padding: 4px 8px; }
+    nav a.active { color: #fff; background: #2563eb; }
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; max-width: 620px; }
+    label { display: block; font-size: 12px; color: #cbd5e1; }
+    input { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 8px; background: #0f141a; color: #f8fafc; border: 1px solid #3b4754; }
+    input[readonly] { color: #94a3b8; }
+    button { margin-top: 14px; padding: 9px 16px; background: #2563eb; color: #fff; border: 0; font-weight: bold; cursor: pointer; }
+    .ok { margin-bottom: 14px; padding: 9px; background: #133524; border: 1px solid #166534; color: #bbf7d0; font-size: 12px; }
+    a.logout { color: #93c5fd; text-decoration: none; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>{{VENDOR}} {{MODEL}} &mdash; {{DEVICE_NAME}}</h1>
+        <span class="sub">Host: {{HOSTNAME}} &middot; Serial: {{SERIAL}}</span>
+      </div>
+      <a class="logout" href="/logout">Sign Out</a>
+    </header>
+    <nav>
+      <a href="/status">Live View</a>
+      <a href="/settings">Camera Settings</a>
+      <a href="/network" class="active">Network</a>
+      <a href="/system">System</a>
+    </nav>
+    {{NOTICE_BLOCK}}
+    <form method="post" action="/network">
+      <div class="form-grid">
+        <label>IPv4 Address (DHCP)<input value="{{DEVICE_IP}}" readonly /></label>
+        <label>MAC Address<input value="{{DEVICE_MAC}}" readonly /></label>
+        <label>Hostname<input name="hostname" value="{{HOSTNAME}}" required /></label>
+        <label>NTP Server<input name="ntp_server" value="{{NTP_SERVER}}" required /></label>
+      </div>
+      <button type="submit">Apply Network Config</button>
+    </form>
+  </div>
+</body>
+</html>

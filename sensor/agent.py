@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import platform
+import re
+import shutil
 import signal
 import ssl
 import subprocess
@@ -24,6 +26,7 @@ LOG_DIR = Path(os.environ.get("TRAPSIG_LOG_DIR", "/var/log/trapsig"))
 CONTAINER_NAME = "trapsig-device"
 DOCKER_NET = "trapsig-device"
 DOCKER_BRIDGE = "br-trapsig"
+HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
 
 
 def run_cmd(args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -43,6 +46,18 @@ def detect_lab_ip(iface: str) -> str:
     return ""
 
 
+def detect_lab_mac(iface: str) -> str:
+    res = run_cmd(["ip", "-j", "link", "show", "dev", iface], check=False)
+    if res.returncode != 0 or not res.stdout.strip():
+        return ""
+    data = json.loads(res.stdout)
+    for entry in data:
+        mac = str(entry.get("address", "")).strip()
+        if mac:
+            return mac
+    return ""
+
+
 def read_memory_mb() -> tuple[int, int]:
     info: dict[str, int] = {}
     for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
@@ -56,7 +71,52 @@ def read_memory_mb() -> tuple[int, int]:
     return total, max(0, total - avail)
 
 
-def ensure_isolation_network() -> None:
+def sync_host_hostname(iface: str, target_hostname: str) -> None:
+    """Keep the sensor OS/DHCP hostname aligned with the running device's hostname."""
+    host = target_hostname.strip()
+    if not host or not HOSTNAME_RE.match(host):
+        return
+    current = platform.node().split(".")[0]
+    if current == host:
+        return
+    run_cmd(["hostnamectl", "set-hostname", host], check=False)
+    hosts_path = Path("/etc/hosts")
+    if hosts_path.exists():
+        lines = hosts_path.read_text(encoding="utf-8").splitlines()
+        new_lines = [ln for ln in lines if not ln.startswith("127.0.1.1")]
+        new_lines.append(f"127.0.1.1\t{host}")
+        hosts_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+
+    # Configure NetworkManager or dhclient DHCP Option 12 hostname without tearing down SSH.
+    nm_chk = run_cmd(["systemctl", "is-active", "NetworkManager"], check=False)
+    if nm_chk.returncode == 0:
+        nm_conf = Path("/etc/NetworkManager/conf.d/99-trapsig-hostname.conf")
+        nm_conf.parent.mkdir(parents=True, exist_ok=True)
+        nm_conf.write_text(f"[ipv4]\ndhcp-hostname={host}\n", encoding="utf-8")
+        run_cmd(["nmcli", "general", "reload", "conf"], check=False)
+        run_cmd(["nmcli", "device", "reapply", iface], check=False)
+    elif shutil.which("dhcpcd"):
+        run_cmd(["dhcpcd", "-n", iface], check=False)
+    elif shutil.which("dhclient"):
+        run_cmd(["dhclient", "-1", iface], check=False)
+
+
+def ensure_central_hosts_entry(cfg: dict[str, Any]) -> None:
+    """Restore central.trapsig.internal mapping if OS boot hooks (e.g. cloud-init) reset /etc/hosts."""
+    central_ip = str(cfg.get("central_ip", "")).strip()
+    if not central_ip:
+        return
+    hosts_path = Path("/etc/hosts")
+    lines = hosts_path.read_text(encoding="utf-8").splitlines() if hosts_path.exists() else []
+    target = f"{central_ip} central.trapsig.internal"
+    if target in lines:
+        return
+    new_lines = [ln for ln in lines if "central.trapsig.internal" not in ln.split()]
+    new_lines.append(target)
+    hosts_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+
+
+def ensure_isolation_network(cfg: dict[str, Any] | None = None) -> None:
     inspect = run_cmd(["docker", "network", "inspect", DOCKER_NET], check=False)
     if inspect.returncode != 0:
         run_cmd([
@@ -78,6 +138,24 @@ def ensure_isolation_network() -> None:
         if chk.returncode != 0:
             run_cmd(["iptables", "-I", chain, str(pos), *spec])
 
+    if cfg:
+        iface = str(cfg.get("lab_iface", "")).strip()
+        main_pc = str(cfg.get("main_pc_ip", "")).strip()
+        ssh_rules: list[list[str]] = []
+        if iface == "wlan0" and main_pc:
+            ssh_rules = [
+                ["-i", "wlan0", "-p", "tcp", "--dport", "22", "-s", main_pc, "-j", "ACCEPT"],
+                ["-i", "wlan0", "-p", "tcp", "--dport", "22", "-j", "REJECT", "--reject-with", "tcp-reset"],
+            ]
+        elif iface == "enp0s3":
+            ssh_rules = [
+                ["-i", "enp0s3", "-p", "tcp", "--dport", "22", "-j", "REJECT", "--reject-with", "tcp-reset"],
+            ]
+        for spec in ssh_rules:
+            chk = run_cmd(["iptables", "-C", "INPUT", *spec], check=False)
+            if chk.returncode != 0:
+                run_cmd(["iptables", "-A", "INPUT", *spec], check=False)
+
 
 def running_device_info() -> tuple[str | None, str]:
     res = run_cmd(
@@ -96,6 +174,8 @@ def start_device_container(
     sensor_id: str,
     device_id: str,
     lab_ip: str,
+    lab_mac: str,
+    iface: str,
     settings: dict[str, Any],
 ) -> None:
     ensure_isolation_network()
@@ -103,8 +183,15 @@ def start_device_container(
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     os.chown(LOG_DIR, 1000, 1000)
     os.chmod(LOG_DIR, 0o755)
+
+    eff = dict(settings)
+    if lab_mac:
+        eff["device_mac"] = lab_mac
+
     settings_file = STATE_DIR / "effective_settings.yaml"
-    settings_file.write_text(yaml.safe_dump(settings, sort_keys=False), encoding="utf-8")
+    settings_file.write_text(yaml.safe_dump(eff, sort_keys=False), encoding="utf-8")
+
+    sync_host_hostname(iface, str(eff.get("hostname", "")))
 
     run_cmd(["docker", "rm", "-f", CONTAINER_NAME], check=False)
 
@@ -124,9 +211,10 @@ def start_device_container(
         "-e", "TRAPSIG_SETTINGS_FILE=/app/effective_settings.yaml",
         "-e", f"TRAPSIG_SENSOR_ID={sensor_id}",
         "-e", f"TRAPSIG_DEVICE_IP={lab_ip}",
+        "-e", f"TRAPSIG_DEVICE_MAC={eff.get('device_mac', '')}",
         "-e", "TRAPSIG_LOG_FILE=/var/log/trapsig/events.jsonl",
     ]
-    for svc in settings.get("services", []):
+    for svc in eff.get("services", []):
         port = int(svc["port"])
         proto = str(svc.get("transport", "tcp")).lower()
         cmd.extend(["-p", f"{lab_ip}:{port}:{port}/{proto}"])
@@ -137,6 +225,9 @@ def start_device_container(
 
 def stop_device_container() -> None:
     run_cmd(["docker", "rm", "-f", CONTAINER_NAME], check=False)
+    settings_file = STATE_DIR / "effective_settings.yaml"
+    if settings_file.exists():
+        settings_file.unlink()
 
 
 def post_heartbeat(cfg: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
@@ -155,8 +246,8 @@ def post_heartbeat(cfg: dict[str, Any], payload: dict[str, Any]) -> dict[str, An
         return json.loads(resp.read().decode("utf-8"))
 
 
-def settings_digest(device_id: str | None, lab_ip: str, settings: dict[str, Any] | None) -> str:
-    blob = json.dumps({"d": device_id, "ip": lab_ip, "s": settings}, sort_keys=True)
+def settings_digest(device_id: str | None, lab_ip: str, lab_mac: str, settings: dict[str, Any] | None) -> str:
+    blob = json.dumps({"d": device_id, "ip": lab_ip, "mac": lab_mac, "s": settings}, sort_keys=True)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
@@ -180,12 +271,19 @@ def main() -> int:
 
     applied_digest = ""
     while not stop_flag:
+        try:
+            ensure_isolation_network(cfg)
+            ensure_central_hosts_entry(cfg)
+        except Exception as exc:
+            print(f"Network/hosts setup warning: {exc}", file=sys.stderr)
         lab_ip = detect_lab_ip(iface)
+        lab_mac = detect_lab_mac(iface)
         mem_total, mem_used = read_memory_mb()
         cur_dev, cur_status = running_device_info()
         hb_payload = {
             "sensor_id": sensor_id,
             "lab_ip": lab_ip,
+            "lab_mac": lab_mac,
             "arch": arch,
             "memory_total_mb": mem_total,
             "memory_used_mb": mem_used,
@@ -197,9 +295,9 @@ def main() -> int:
             desired = resp.get("desired_device")
             settings = resp.get("settings")
             if desired and settings and lab_ip:
-                want_digest = settings_digest(desired, lab_ip, settings)
+                want_digest = settings_digest(desired, lab_ip, lab_mac, settings)
                 if cur_dev != desired or cur_status != "running" or want_digest != applied_digest:
-                    start_device_container(sensor_id, desired, lab_ip, settings)
+                    start_device_container(sensor_id, desired, lab_ip, lab_mac, iface, settings)
                     applied_digest = want_digest
             elif not desired and cur_dev is not None:
                 stop_device_container()

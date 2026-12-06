@@ -40,6 +40,7 @@ class SensorJoinResponse(BaseModel):
 class SensorHeartbeatRequest(BaseModel):
     sensor_id: str = Field(pattern=r"^(pi|vm-a|vm-b|vm-c)$")
     lab_ip: str = Field(max_length=64)
+    lab_mac: str = Field(default="", max_length=32)
     arch: str = Field(default="unknown", max_length=32)
     memory_total_mb: int = Field(default=0, ge=0)
     memory_used_mb: int = Field(default=0, ge=0)
@@ -55,3 +56,10 @@ class SensorHeartbeatResponse(BaseModel):
 class AssignDeviceRequest(BaseModel):
     device_id: str | None = Field(default=None, max_length=64)
     overrides: dict[str, Any] = Field(default_factory=dict)
+
+
+class SensorSettingsRequest(BaseModel):
+    hostname: str | None = Field(default=None, max_length=63)
+    serial: str | None = Field(default=None, max_length=64)
+    username: str | None = Field(default=None, max_length=64)
+    password: str | None = Field(default=None, max_length=64)

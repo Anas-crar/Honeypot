@@ -1,0 +1,22 @@
+id: template-device
+name: Embedded Network Appliance
+vendor: Northstar Systems
+model: NS-100
+firmware: 1.0.0
+serial: NS100-00001
+hostname: ns100-unit
+services:
+  - name: http
+    transport: tcp
+    port: 80
+credentials:
+  username: admin
+  password: changeme123
+limits:
+  max_body_bytes: 16384
+  max_header_bytes: 4096
+  connection_timeout_s: 10
+  max_conns_per_ip: 20
+  reboot_duration_s: 8
+  state_ttl_s: 3600
+  max_tracked_ips: 256

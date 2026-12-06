@@ -41,6 +41,8 @@ if sudo docker ps --filter name=trapsig-device --format '{{.Status}}' | grep -q 
   else
     ok "Device container DNS blocked"
   fi
+elif [ ! -f /var/lib/trapsig/effective_settings.yaml ]; then
+  ok "No device assigned yet (sensor in idle standby)"
 else
   bad "Device container trapsig-device not running" "Wait 5s or check sudo journalctl -u trapsig-sensor -n 30"
 fi

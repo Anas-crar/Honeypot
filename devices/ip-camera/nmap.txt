@@ -1,0 +1,82 @@
+# Nmap & Port Verification Output (`ip-camera`)
+
+## 1. Sensor VM A (`vm-a` / `amd64`, Lab IP `10.113.137.113`, scanned from `pi`)
+
+```text
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 00:19 IST
+Nmap scan report for 10.113.137.113
+Host is up (0.011s latency).
+Not shown: 65533 closed tcp ports (conn-refused)
+PORT    STATE SERVICE
+80/tcp  open  http
+554/tcp open  rtsp
+
+Nmap done: 1 IP address (1 host up) scanned in 115.20 seconds
+```
+
+```text
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 00:21 IST
+Nmap scan report for 10.113.137.113
+Host is up (0.0094s latency).
+
+PORT    STATE SERVICE VERSION
+80/tcp  open  http    lighttpd 1.4.67
+|_http-title: Kestrel Vision KV-240HD - Sign In
+|_http-server-header: lighttpd/1.4.67
+554/tcp open  rtsp
+| fingerprint-strings:
+|   FourOhFourRequest, GenericLines, GetRequest:
+|     RTSP/1.0 405 Method Not Allowed
+|     CSeq: 1
+|     Server: KV-240HD-RTSP/1.0
+|   HTTPOptions, RTSPRequest:
+|     RTSP/1.0 200 OK
+|     CSeq: 1
+|     Server: KV-240HD-RTSP/1.0
+|     Public: OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN
+|   SIPOptions:
+|     RTSP/1.0 200 OK
+|     CSeq: 42 OPTIONS
+|     Server: KV-240HD-RTSP/1.0
+|_    Public: OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN
+|_rtsp-methods: OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN
+1 service unrecognized despite returning data.
+```
+
+## 2. Raspberry Pi (`pi` / `arm64`, Lab IP `10.113.137.120`, scanned from `vm-a`)
+
+```text
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-06 18:50 UTC
+Nmap scan report for 10.113.137.120
+Host is up (0.016s latency).
+
+PORT    STATE SERVICE VERSION
+80/tcp  open  http    lighttpd 1.4.67
+|_http-title: Kestrel Vision KV-240HD - Sign In
+|_http-server-header: lighttpd/1.4.67
+554/tcp open  rtsp
+|_rtsp-methods: OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN
+| fingerprint-strings:
+|   FourOhFourRequest, GenericLines, GetRequest:
+|     RTSP/1.0 405 Method Not Allowed
+|     CSeq: 1
+|     Server: KV-240HD-RTSP/1.0
+|   HTTPOptions, RTSPRequest:
+|     RTSP/1.0 200 OK
+|     CSeq: 1
+|     Server: KV-240HD-RTSP/1.0
+|     Public: OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN
+|   SIPOptions:
+|     RTSP/1.0 200 OK
+|     CSeq: 42 OPTIONS
+|     Server: KV-240HD-RTSP/1.0
+|_    Public: OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN
+1 service unrecognized despite returning data.
+```
+
+### Service & Port Notes (Section 8.2)
+- **`80/tcp` (`http`):** Identified cleanly as `lighttpd/1.4.67` with title `Kestrel Vision KV-240HD - Sign In`.
+- **`554/tcp` (`rtsp`):** Reports `"1 service unrecognized despite returning data"` because the `Server: KV-240HD-RTSP/1.0` banner is an invented hardware string not present in Nmap's `nmap-service-probes` signature file, while Nmap `_rtsp-methods` still enumerates `OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN` cleanly.
+- **`vm-a` full TCP scan:** Only `80/tcp` and `554/tcp` open (`65533` closed).
+- **`pi` full TCP scan (`18:49 UTC`):** `22/tcp` appeared open during that scan because `sudo` had cleared `$SSH_CONNECTION` on the earlier join; `join.sh` and `agent.py` were updated and Pi `iptables -L INPUT` subsequently confirmed `ACCEPT 10.113.137.48 dpt:22` followed by `REJECT 0.0.0.0/0 dpt:22` on `wlan0` (post-fix `nmap` re-scan of `22/tcp` pending on next hardware check).
+- **UDP:** `ip-camera` declares no UDP ports in `device.yaml` (`80/tcp`, `554/tcp` only).
