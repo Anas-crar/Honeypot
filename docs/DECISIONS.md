@@ -1,0 +1,67 @@
+# TRAPSIG Decisions
+
+Architectural decisions, spec clarifications, Stage 0 hardware/network proof results, and owner approvals are recorded here.
+
+## Stage 0 Hardware & Network Inventory
+- **Main PC:** Windows 11 Home Single Language (Build 26300), AMD Ryzen 7 5800HS, 15,775 MB RAM (~8,554 MB available before VMs), MediaTek Wi-Fi 6 MT7921, free disk: C: 328.8 GB / F: 72.3 GB / I: 133.8 GB.
+  - VirtualBox installed: **VirtualBox 7.2.20** (`7.2.20r175154`).
+  - Hypervisor status: `Virtualization-based security: Status: Running`; **Memory integrity** = On; **Virtual Machine Platform** = Enabled (WSL vEthernet present); **Windows Hypervisor Platform** = Disabled.
+- **Pi:** Raspberry Pi 4 Model B (4 GB RAM, 3.7 GiB usable, 186 MiB used idle), Raspberry Pi OS Lite 64-bit (`aarch64`, Debian GNU/Linux 13 "trixie", kernel `6.18.65+rpt-rpi-v8`).
+- **Lab Network:** **Samsung Galaxy S23 FE** phone hotspot (`10.113.137.0/24` during Stage 0).
+- **Attacker computer:** Fedora Linux, Python and Nmap installed *(not physically available during Stage 0; attacker-PC checks deferred)*.
+- **Repository setup:** Git initialized, `.gitignore` ignores `reference/`, `reference/old-project` cloned for UI reference.
+
+## Pinned Versions Tested in Stage 0
+- **VirtualBox:** `7.2.20`
+- **Guest OS & Pi OS:** Debian GNU/Linux 13 (`trixie`)
+- **Docker Engine:** `29.10.1` (`docker-ce`, `docker-ce-cli`, `containerd.io`, `docker-compose-plugin`) on both `amd64` and `arm64`
+- **Elastic Stack:** `8.19.26` (`docker.elastic.co/elasticsearch/elasticsearch:8.19.26`, `docker.elastic.co/logstash/logstash:8.19.26`; `filebeat:8.19.26` verified on `arm64` registry docs)
+
+## Stage 0 Proof Results (Section 15)
+All results below are **tested by the owner on hardware** unless explicitly marked **not tested**.
+
+1. **VirtualBox speed (Check 1) — PARTIAL / WARNING:**
+   - VirtualBox runs in **NEM ("green turtle" / slow compatibility) mode** (`HM: HMR3Init: Attempting fall back to NEM: AMD-V is not available`) because Windows 11 **Memory integrity** (On) and **Virtual Machine Platform** (Enabled) keep the hypervisor active.
+   - Single idle VM booted in `5.608s` (`systemd-analyze`), and 4 VMs + Elasticsearch + Logstash ran smoothly.
+   - **Decision:** Keep Memory integrity and Virtual Machine Platform **On** for now; revisit disabling (only with owner approval) if later stages slow down.
+
+2. **Bridged Wi-Fi & 7-machine hotspot connectivity (Check 2) — 6/7 PASS (1 NOT TESTED):**
+   - Main PC (`10.113.137.48`), 4 VMs (`stage0-central` `.221`, `stage0-vm-a` `.185`, `stage0-vm-b` `.242`, `stage0-vm-c` `.21`), and Pi (`.88`) all connected simultaneously to the Samsung Galaxy S23 FE hotspot and reached each other over Wi-Fi; all 4 VMs reached each other and Main PC over Host-Only (`192.168.56.0/24`).
+   - **IPv6 quirk:** Bridged Wi-Fi VMs timed out reaching Docker Hub over IPv6 (`2606:4700:...`); adding `precedence ::ffff:0:0/96  100` to `/etc/gai.conf` resolved it cleanly.
+   - **Not tested:** 7th client (**Fedora attacker computer**) was unavailable during Stage 0 and remains pending.
+
+3. **Container TCP/UDP & real attacker IP (Check 3) — PASS (VM ↔ Pi; Fedora NOT TESTED):**
+   - Containers on both `stage0-vm-a` and `Pi` bound to the lab IP (`10.113.137.185` and `.88`) received TCP and UDP across Wi-Fi, logged the real client IP, and replied cleanly.
+   - **Not tested:** Re-verification from the physical Fedora attacker computer.
+
+4. **Container outbound & host isolation (Check 4) — PASS:**
+   - **Method chosen:** Dedicated Docker bridge network (`br-trapsig`, `172.28.0.0/24`) + `iptables` rules in `DOCKER-USER` and `INPUT` (allow `ESTABLISHED,RELATED`, `DROP` all else from `br-trapsig`) + **`--dns 127.0.0.1`** on container launch.
+   - **Critical catch:** Without `--dns 127.0.0.1`, Docker's embedded `127.0.0.11` resolver proxied DNS lookups out via the host daemon, bypassing `br-trapsig` firewall rules. With `--dns 127.0.0.1`, all 8–9 outbound TCP, host-bridge, host-lab, host-only, central, Main PC, internet, raw UDP (`8.8.8.8:53`), and DNS probes were blocked (`TimeoutError` / `gaierror`) on both `stage0-vm-a` and `Pi`, while TCP & UDP replies worked.
+
+5. **Hidden management on lab IP (Check 5) — PASS for SSH (full Nmap scan from Fedora NOT TESTED):**
+   - **Sensor VMs:** Disable `ssh.socket` if active; bind `sshd` exclusively to the Host-Only IP via `/etc/ssh/sshd_config.d/` (`ListenAddress <host-only-ip>`). Verified Pi gets `ConnectionRefusedError` on `10.113.137.185:22`.
+   - **Pi (`wlan0`):** Allow-list Main PC IP on `wlan0` TCP 22 in `iptables` and `REJECT --reject-with tcp-reset` for everyone else so scanners see `closed` instead of `filtered`. Verified `stage0-vm-a` gets `ConnectionRefusedError` on `10.113.137.88:22` while Main PC keeps SSH access.
+   - **Not tested:** Full TCP & UDP Nmap port scan from the Fedora attacker computer.
+
+6. **Host-Only & Central exposure boundaries (Check 6) — PASS (Fedora negative test NOT TESTED):**
+   - Main PC (`192.168.56.1`) and `stage0-vm-a` reached Central's Host-Only listener (`192.168.56.102:8000`).
+   - Pi reached Central's lab listener (`10.113.137.221:9000`) and failed on `:8000` (refused) and `192.168.56.102:8000` (unreachable).
+   - **Not tested:** Confirming Fedora attacker computer cannot reach Host-Only dashboard port.
+
+7. **MAC addresses & broadcast names (Check 7) — PARTIAL (Fedora capture NOT TESTED):**
+   - Confirmed via `ip neigh` on Pi that Main PC (`10.113.137.48`) and `stage0-central` (`10.113.137.221`) share the host Wi-Fi MAC (`ec:2e:98:45:7e:bb`).
+   - Found and disabled **`avahi-daemon`** (mDNS UDP `5353`) on the Pi; Debian 13 minimal VMs had no mDNS/LLMNR/NetBIOS listeners.
+   - **Not tested:** 2-minute packet capture from Fedora after sensor reboot, and reboot persistence check on Pi.
+
+8. **Hotspot restart / IP change recovery (Check 8) — PASS WITH WORKAROUND:**
+   - When the Samsung hotspot restarted while VMs were running, Pi and Main PC reconnected to `10.113.137.x`, **but VMs fell back to `169.254.x.x` (IPv4LL)** because VirtualBox's NDIS6 Wi-Fi bridge on `MediaTek Wi-Fi 6 MT7921` stopped passing traffic (`tcpdump` confirmed DHCP Discover left `enp0s3` with zero replies). Guest `dhcpcd -n`, `ifdown`/`ifup`, `setlinkstate1`, `nic1`, `sudo reboot`, and single-VM `poweroff` did not recover while other VMs remained running.
+   - **Chosen recovery rule:** Power off **all** VMs, disconnect and reconnect Main PC Wi-Fi, then start VMs (`stage0-central` immediately recovered `10.113.137.221/24`). Include this check/guide in `doctor` and `DEMO.md`.
+
+9. **Offline reboot & offline Pi clock sync (Check 9) — NOT TESTED (waived by owner):**
+   - Owner stated proper Wi-Fi/internet will be available for demos and explicitly instructed to disregard the offline/no-internet requirement. `chrony` (`local stratum 10` on Central, client on Pi) remains an optional backup tested only online.
+
+10. **Memory targets (Check 10) — PASS (at idle; Pi under simulator load NOT TESTED yet):**
+    - **Central VM (4 GB):** Elasticsearch `8.19.26` (`1.43 GiB`) + Logstash `8.19.26` (`663.8 MiB`) left `1.3 GiB` available (`2.5 GiB` used, `12 KiB` swap).
+    - **Main PC (16 GB):** With 4 VMs + Elastic + Logstash running, `Available Physical Memory` measured `2,241 MB` initially, `2,605 MB`, and **`4,465 MB`** (`~4.36 GB`) after host memory settled (target: `>= 2.5 GB` free).
+    - **Pi (4 GB):** `264 MiB` used at idle with `stage0-echo` container (target: `< 1.5 GB` under simulator load; load test in Stage 1/2).
+    - **Decision:** Keep Logstash (**Option B**) for now, with Logstash removal (`Filebeat -> Elasticsearch`) kept as the documented fallback if memory tightens once FastAPI + Next.js run.
