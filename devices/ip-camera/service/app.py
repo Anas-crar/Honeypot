@@ -13,6 +13,7 @@ import os
 import re
 import secrets
 import signal
+import sys
 import time
 import urllib.parse
 import uuid
@@ -25,6 +26,13 @@ import yaml
 from PIL import Image, ImageDraw
 
 DEVICE_DIR = Path(__file__).resolve().parent.parent
+for _cand in (DEVICE_DIR, DEVICE_DIR.parent):
+    if (_cand / "_shared").is_dir() and str(_cand) not in sys.path:
+        sys.path.insert(0, str(_cand))
+        break
+
+from _shared.action_policy import ActionPolicyStore  # noqa: E402
+
 DEFAULT_SETTINGS_PATH = DEVICE_DIR / "device.yaml"
 DEFAULT_LOG_PATH = Path("/var/log/trapsig/events.jsonl")
 WEB_DIR = DEVICE_DIR / "web"
@@ -217,6 +225,9 @@ class AttackerStateStore:
         self._states[src_ip] = state
         return state
 
+    def clear(self) -> None:
+        self._states.clear()
+
 
 def render_snapshot_jpeg(
     settings: dict[str, Any],
@@ -319,6 +330,7 @@ class CameraDevice:
         http_port_override: int | None = None,
         rtsp_port_override: int | None = None,
         settings_path: Path | None = None,
+        action_policy: ActionPolicyStore | None = None,
     ) -> None:
         self.settings_path = settings_path
         self._settings_mtime: float = -1.0
@@ -346,6 +358,7 @@ class CameraDevice:
         )
         self._boot_monotonic = time.monotonic()
         self._sessions: dict[str, tuple[str, float]] = {}
+        self.policy = action_policy or ActionPolicyStore()
         self._http_server: asyncio.AbstractServer | None = None
         self._rtsp_server: asyncio.AbstractServer | None = None
         self.http_port: int = self.http_port_target
@@ -547,6 +560,7 @@ class CameraDevice:
         body: bytes,
     ) -> bytes:
         settings = self._refresh_settings()
+        self.policy.sync_reset(self.states, self._sessions.clear)
         state = self.states.get(src_ip, settings, self._boot_monotonic)
         path = urllib.parse.urlsplit(raw_path).path or "/"
         ua = headers.get("user-agent")
@@ -563,6 +577,13 @@ class CameraDevice:
             )
 
         authed = self._valid_session(headers.get("cookie", ""), src_ip)
+        blocked = self.policy.check_http_policy(
+            src_ip, method, path, authed=authed,
+            emit_fn=lambda ev, out, **ex: self._emit_http(src_ip, src_port, conn_id, ev, out, method, raw_path, ua, **ex),
+            error_fn=self._error_page,
+        )
+        if blocked is not None:
+            return blocked
 
         if method == "GET" and path in ("/", "/login"):
             self._emit_http(src_ip, src_port, conn_id, "http_request", "success", method, raw_path, ua)
@@ -726,6 +747,7 @@ class CameraDevice:
             if req is None:
                 return
             method, raw_path, headers, body = req
+            await self.policy.maybe_tarpit(src_ip)
             resp = self._dispatch_http(src_ip, src_port, conn_id, method, raw_path, headers, body)
             writer.write(resp)
             await writer.drain()
@@ -781,7 +803,9 @@ class CameraDevice:
                 raw_msg, _, rest = bytes(buf).partition(b"\r\n\r\n")
                 buf = bytearray(rest)
                 settings = self._refresh_settings()
+                self.policy.sync_reset(self.states, self._sessions.clear)
                 state = self.states.get(src_ip, settings, self._boot_monotonic)
+                act = await self.policy.maybe_tarpit(src_ip)
                 server_hdr = f"{settings.get('model', 'KV-240HD')}-RTSP/1.0"
                 lines = raw_msg.decode("latin-1", errors="replace").split("\r\n")
                 req_parts = lines[0].split(" ")
@@ -795,7 +819,7 @@ class CameraDevice:
                 cseq = sanitize_text(headers.get("cseq", "1"), 16) or "1"
                 ua = headers.get("user-agent")
 
-                if time.monotonic() < state.reboot_until:
+                if time.monotonic() < state.reboot_until or act == "quarantine":
                     self.logger.emit(
                         src_ip=src_ip, src_port=src_port, dst_port=self.rtsp_port,
                         transport="tcp", protocol="rtsp", connection_id=conn_id,
@@ -832,12 +856,13 @@ class CameraDevice:
                     expected_user, expected_pwd = self._effective_credentials(state)
                     if parsed is not None:
                         user, pwd = parsed
-                        ok = hmac.compare_digest(user, expected_user) and hmac.compare_digest(pwd, expected_pwd)
+                        ok = (act != "deny_auth") and hmac.compare_digest(user, expected_user) and hmac.compare_digest(pwd, expected_pwd)
                         self.logger.emit(
                             src_ip=src_ip, src_port=src_port, dst_port=self.rtsp_port,
                             transport="tcp", protocol="rtsp", connection_id=conn_id,
                             event_type="auth_attempt", outcome="success" if ok else "failure",
                             username=user, password=pwd, method=verb, path=uri, user_agent=ua,
+                            details="policy=deny_auth" if act == "deny_auth" else None,
                         )
                     else:
                         ok = False

@@ -16,6 +16,7 @@ DEVICE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(DEVICE_DIR.parent))
 sys.path.insert(0, str(DEVICE_DIR / "service"))
 
+from _shared.action_policy import ActionPolicyStore  # noqa: E402
 from _shared.device_base import load_settings  # noqa: E402
 from app import EventLogger, IndustrialPlcDevice  # noqa: E402
 
@@ -126,3 +127,49 @@ def test_device_yaml_services() -> None:
     data = yaml.safe_load((DEVICE_DIR / "device.yaml").read_text(encoding="utf-8"))
     ports = {s["name"]: s["port"] for s in data["services"]}
     assert ports == {"modbus": 502, "http": 80, "ftp": 21}
+
+
+@pytest.mark.asyncio
+async def test_plc_read_only_blocks_modbus_writes_keeps_reads(tmp_path: Path) -> None:
+    import struct
+
+    settings = load_settings(DEVICE_DIR / "device.yaml")
+    log_file = tmp_path / "events.jsonl"
+    actions_file = tmp_path / "actions.json"
+    actions_file.write_text(
+        json.dumps({"reset_nonce": 0, "actions": {"127.0.0.1": {"action": "read_only", "expires_at": "2099-01-01T00:00:00Z"}}}),
+        encoding="utf-8",
+    )
+    logger = EventLogger(log_file, sensor_id="vm-b", device_id="industrial-plc", device_ip="10.113.137.238")
+    dev = IndustrialPlcDevice(
+        settings,
+        logger,
+        http_port_override=0,
+        modbus_port_override=0,
+        ftp_port_override=0,
+        action_policy=ActionPolicyStore(actions_file),
+    )
+    await dev.start("127.0.0.1")
+    try:
+        mr, mw = await asyncio.open_connection("127.0.0.1", dev.modbus_port)
+        # FC3 read succeeds under read_only.
+        mw.write(struct.pack(">HHHBBHH", 1, 0, 6, 1, 3, 0, 2))
+        await mw.drain()
+        r_hdr = await mr.readexactly(7)
+        _, _, r_len, _ = struct.unpack(">HHHB", r_hdr)
+        r_pdu = await mr.readexactly(r_len - 1)
+        assert r_pdu[0] == 3
+
+        # FC6 setpoint write returns Modbus exception 0x86 | 0x04 under read_only.
+        mw.write(struct.pack(">HHHBBHH", 2, 0, 6, 1, 6, 1, 950))
+        await mw.drain()
+        w_hdr = await mr.readexactly(7)
+        _, _, w_len, _ = struct.unpack(">HHHB", w_hdr)
+        w_pdu = await mr.readexactly(w_len - 1)
+        assert w_pdu == bytes([0x86, 4])
+        mw.close()
+        await mw.wait_closed()
+    finally:
+        await dev.stop()
+    rows = [json.loads(ln) for ln in log_file.read_text(encoding="utf-8").splitlines()]
+    assert any(r["event_type"] == "write" and r["outcome"] == "failure" and r.get("details") == "policy=read_only" for r in rows)

@@ -5,6 +5,13 @@ model: AA-M400
 firmware: 3.6.2
 serial: AAM4-72019
 hostname: plc-line-01
+area: ot
+supported_actions:
+  - observe
+  - tarpit
+  - deny_auth
+  - read_only
+  - quarantine
 requirements:
   arches:
     - amd64

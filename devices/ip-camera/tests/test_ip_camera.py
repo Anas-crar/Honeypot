@@ -16,8 +16,10 @@ import yaml
 from PIL import Image
 
 DEVICE_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(DEVICE_DIR.parent))
 sys.path.insert(0, str(DEVICE_DIR / "service"))
 
+from _shared.action_policy import ActionPolicyStore  # noqa: E402
 from app import CameraDevice, EventLogger, load_settings  # noqa: E402
 
 FORBIDDEN_TELLS = ("honeypot", "trapsig", "docker", "cowrie", "conpot", "emulator", "python", "traceback")
@@ -236,3 +238,38 @@ def test_device_yaml_matches_service() -> None:
     data = yaml.safe_load((DEVICE_DIR / "device.yaml").read_text(encoding="utf-8"))
     ports = {s["name"]: s["port"] for s in data["services"]}
     assert ports == {"http": 80, "rtsp": 554}
+
+
+def test_camera_enforces_deny_auth_read_only_and_quarantine(tmp_path: Path) -> None:
+    settings = load_settings(DEVICE_DIR / "device.yaml")
+    pfile = tmp_path / "actions.json"
+    logger = EventLogger(tmp_path / "events.jsonl", sensor_id="pi", device_id="ip-camera", device_ip="10.0.0.6")
+    device = CameraDevice(settings, logger, action_policy=ActionPolicyStore(pfile))
+    sid = device._create_session("10.0.0.50")
+
+    pfile.write_text(
+        json.dumps({"reset_nonce": 0, "actions": {"10.0.0.50": {"action": "deny_auth", "expires_at": "2099-01-01T00:00:00Z"}}}),
+        encoding="utf-8",
+    )
+    login_locked = device._dispatch_http(
+        "10.0.0.50", 40001, "c1", "POST", "/login", {}, b"username=admin&password=camera123"
+    )
+    assert b"423 Locked" in login_locked
+
+    pfile.write_text(
+        json.dumps({"reset_nonce": 0, "actions": {"10.0.0.50": {"action": "read_only", "expires_at": "2099-01-01T00:00:00Z"}}}),
+        encoding="utf-8",
+    )
+    read_ok = device._dispatch_http("10.0.0.50", 40002, "c2", "GET", "/snapshot.jpg", {"cookie": f"CAM_SID={sid}"}, b"")
+    assert b"200 OK" in read_ok
+    write_ro = device._dispatch_http(
+        "10.0.0.50", 40003, "c3", "POST", "/settings", {"cookie": f"CAM_SID={sid}"}, b"device_name=X"
+    )
+    assert b"403 Forbidden" in write_ro
+
+    pfile.write_text(
+        json.dumps({"reset_nonce": 0, "actions": {"10.0.0.50": {"action": "quarantine", "expires_at": "2099-01-01T00:00:00Z"}}}),
+        encoding="utf-8",
+    )
+    q_resp = device._dispatch_http("10.0.0.50", 40004, "c4", "GET", "/", {}, b"")
+    assert b"503 Service Unavailable" in q_resp

@@ -9,6 +9,7 @@ from pathlib import Path
 DEVICES_DIR = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(DEVICES_DIR))
 
+from _shared.action_policy import ActionPolicyStore  # noqa: E402
 from _shared.cowrie_bridge import map_cowrie_event, tail_cowrie_json_file, write_cowrie_config  # noqa: E402
 from _shared.device_base import EventLogger, TTLStateStore, BaseAttackerState  # noqa: E402
 
@@ -85,3 +86,27 @@ def test_ttl_state_store_caps_ips() -> None:
     for idx in range(5):
         store.get(f"10.0.0.{idx}", {}, 1.0)
     assert len(store._states) == 3
+
+
+def test_action_policy_expiry_protection_and_reset(tmp_path: Path) -> None:
+    pfile = tmp_path / "actions.json"
+    store = TTLStateStore(lambda _s, b: BaseAttackerState(boot_monotonic=b), ttl_s=60.0, max_ips=8)
+    store.get("10.0.0.50", {}, 1.0)
+    policy = ActionPolicyStore(pfile, protected_ips={"10.0.0.10"})
+
+    pfile.write_text(
+        json.dumps({
+            "reset_nonce": 1,
+            "actions": {
+                "10.0.0.50": {"action": "read_only", "expires_at": "2099-01-01T00:00:00Z"},
+                "10.0.0.10": {"action": "quarantine", "expires_at": "2099-01-01T00:00:00Z"},
+                "10.0.0.51": {"action": "deny_auth", "expires_at": "2020-01-01T00:00:00Z"},
+            },
+        }),
+        encoding="utf-8",
+    )
+    assert policy.current_action("10.0.0.50") == "read_only"
+    assert policy.current_action("10.0.0.10") == "observe"
+    assert policy.current_action("10.0.0.51") == "observe"
+    assert policy.sync_reset(store) is True
+    assert len(store._states) == 0

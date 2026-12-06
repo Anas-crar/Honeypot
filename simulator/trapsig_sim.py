@@ -11,6 +11,7 @@ from typing import Any
 from scenarios import (
     SCENARIO_RUNNERS,
     SCENARIOS,
+    run_demo,
     run_preflight,
     sync_targets,
     validate_lab_pack,
@@ -109,6 +110,40 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 0 if results else 1
 
 
+def _cmd_demo(args: argparse.Namespace) -> int:
+    scenario_name = str(args.scenario).strip().lower()
+    if scenario_name not in SCENARIO_RUNNERS:
+        raise RuntimeError(f"Unknown scenario {scenario_name!r}. Available: {', '.join(SCENARIO_RUNNERS)}")
+    pack = _load_pack(Path(args.lab))
+    creds_override = (args.username, args.password) if (args.username and args.password) else None
+    out = run_demo(pack, scenario_name, wait_seconds=float(args.wait), creds_override=creds_override)
+    if not out.get("confirmed"):
+        print(f"\nDEMO FAILED: {out.get('error', 'Adaptation not confirmed')}", file=sys.stderr)
+        return 1
+
+    before = out["before"]
+    after = out["after"]
+    print("\n=== BEFORE vs AFTER COMPARISON ===")
+    print(f"{'STEP':<40} | {'BEFORE':<28} | {'AFTER'}")
+    print("-" * 102)
+    max_len = max(len(before), len(after))
+    changed = 0
+    for idx in range(max_len):
+        b = before[idx] if idx < len(before) else {"step": "-", "ok": False, "detail": "n/a"}
+        a = after[idx] if idx < len(after) else {"step": "-", "ok": False, "detail": "n/a"}
+        step_lbl = (a["step"] if a["step"] != "-" else b["step"])[:39]
+        b_txt = f"{'OK' if b['ok'] else 'BLOCKED'}: {b['detail']}"[:27]
+        a_txt = f"{'OK' if a['ok'] else 'BLOCKED'}: {a['detail']}"[:30]
+        if (b["ok"], b["detail"]) != (a["ok"], a["detail"]):
+            changed += 1
+        print(f"{step_lbl:<40} | {b_txt:<28} | {a_txt}")
+    print(f"\nDecision: {out['decision']['chosen_action']} | Changed step(s): {changed}/{max_len}")
+    if changed == 0:
+        print("WARNING: Second run observed identical behaviour; report honestly or check target support.")
+        return 1
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="TRAPSIG Lab Attack Simulator")
     parser.add_argument("--lab", default="lab.json", help="Path to exported lab.json (default: ./lab.json)")
@@ -125,6 +160,12 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("scenario", choices=sorted(SCENARIO_RUNNERS.keys()))
     run_p.add_argument("--username", help="Optional username override if edited in Dashboard")
     run_p.add_argument("--password", help="Optional password override if edited in Dashboard")
+
+    demo_p = sub.add_parser("demo", help="Run before -> confirm adaptation -> after comparison")
+    demo_p.add_argument("scenario", choices=sorted(SCENARIO_RUNNERS.keys()))
+    demo_p.add_argument("--wait", type=float, default=25.0, help="Timeout waiting for confirmed adaptation")
+    demo_p.add_argument("--username", help="Optional username override")
+    demo_p.add_argument("--password", help="Optional password override")
     return parser
 
 
@@ -142,6 +183,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_preflight(args)
         if args.command == "run":
             return _cmd_run(args)
+        if args.command == "demo":
+            return _cmd_demo(args)
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

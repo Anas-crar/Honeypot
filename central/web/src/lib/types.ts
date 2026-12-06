@@ -126,5 +126,86 @@ export interface SessionDetail {
   session: SessionSummary;
   events: TrapEvent[];
   detections: DetectionRecord[];
+  decisions?: AdaptationDecision[];
   engines?: EngineStatusMap;
+}
+
+export interface ActiveAction {
+  action_id: string;
+  decision_id: string;
+  sensor_id: string;
+  device_id: string;
+  src_ip: string;
+  action: string;
+  stage: string;
+  area: string;
+  created_at: string;
+  expires_at: string;
+  status: "pending" | "confirmed" | "unsupported" | string;
+  confirmed_at: string | null;
+}
+
+export interface AdaptationChoice {
+  action: string;
+  baseline_score: number;
+  estimated_score: number;
+  sampled_score: number;
+  live_updates: number;
+}
+
+export interface AdaptationDecision {
+  decision_id: string;
+  created_at: string;
+  session_id: string;
+  src_ip: string;
+  context: string;
+  stage: string;
+  area: string;
+  choices: AdaptationChoice[];
+  chosen_action: string;
+  exploring: boolean;
+  demo_mode: boolean;
+  target_sensors: string[];
+  target_devices: string[];
+  confirmed_sensors: Record<string, string>;
+  unsupported_sensors: Record<string, string>;
+  outcome: string;
+  outcome_window_s: number;
+  reward: number | null;
+  score_before: number;
+  score_after: number | null;
+  score_updated: boolean;
+  outcome_note?: string;
+  reason: string;
+}
+
+export interface LearnedScoreRow {
+  context: string;
+  stage: string;
+  area: string;
+  action: string;
+  baseline_source: string;
+  baseline_score: number;
+  current_score: number;
+  live_updates: number;
+  alpha: number;
+  beta: number;
+}
+
+export interface ResetStatusRow {
+  sensor_id: string;
+  online: boolean;
+  confirmed: boolean;
+  confirmed_nonce: number;
+}
+
+export interface AdaptationOverview {
+  demo_mode: boolean;
+  outcome_window_seconds: number;
+  reset_nonce: number;
+  last_reset_at: string | null;
+  reset_status: ResetStatusRow[];
+  active_actions: ActiveAction[];
+  decisions: AdaptationDecision[];
+  scores: LearnedScoreRow[];
 }

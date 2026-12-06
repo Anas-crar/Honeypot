@@ -25,6 +25,7 @@ for _cand in (DEVICE_DIR, DEVICE_DIR.parent):
         sys.path.insert(0, str(_cand))
         break
 
+from _shared.action_policy import ActionPolicyStore  # noqa: E402
 from _shared.cowrie_bridge import (  # noqa: E402
     DEFAULT_RUNTIME_DIR,
     start_cowrie_process,
@@ -106,6 +107,7 @@ class EdgeServerDevice:
         redis_port_override: int | None = None,
         settings_path: Path | None = None,
         cowrie_runtime_dir: Path = DEFAULT_RUNTIME_DIR,
+        action_policy: ActionPolicyStore | None = None,
     ) -> None:
         self.settings_path = settings_path
         self._settings_mtime = -1.0
@@ -132,6 +134,7 @@ class EdgeServerDevice:
         )
         self._boot_monotonic = time.monotonic()
         self._sessions: dict[str, tuple[str, float]] = {}
+        self.policy = action_policy or ActionPolicyStore()
         self._http_srv: asyncio.AbstractServer | None = None
         self._redis_srv: asyncio.AbstractServer | None = None
         self._cowrie_proc: subprocess.Popen[bytes] | None = None
@@ -256,6 +259,14 @@ class EdgeServerDevice:
             return self._error_page(503, "Service Unavailable", "Edge server rebooting.", [f"Retry-After: {wait_left}"])
 
         authed = self._valid_session(headers.get("cookie", ""), src_ip)
+        self.policy.sync_reset(self.states, self._sessions.clear)
+        blocked = self.policy.check_http_policy(
+            src_ip, method, path, authed=authed,
+            emit_fn=lambda ev, out, **ex: self._emit_http(src_ip, src_port, cid, ev, out, method, raw_path, ua, **ex),
+            error_fn=self._error_page,
+        )
+        if blocked is not None:
+            return blocked
         if method == "GET" and path in ("/", "/login"):
             self._emit_http(src_ip, src_port, cid, "http_request", "success", method, raw_path, ua)
             return http_response(200, "OK", self._render("status.html" if (authed and path == "/") else "login.html", state))
@@ -343,6 +354,7 @@ class EdgeServerDevice:
             req = await read_http_request(reader, self.max_header_bytes, self.max_body_bytes, self.timeout_s)
             if req is None:
                 return
+            await self.policy.maybe_tarpit(src_ip)
             writer.write(self._dispatch_http(src_ip, src_port, cid, *req))
             await writer.drain()
         except Exception:
@@ -403,10 +415,16 @@ class EdgeServerDevice:
                     continue
                 cmd = args[0].upper()
                 s = self._refresh_settings()
+                self.policy.sync_reset(self.states, self._sessions.clear)
                 state = self.states.get(src_ip, s, self._boot_monotonic)
+                act = await self.policy.maybe_tarpit(src_ip)
 
-                if time.monotonic() < state.reboot_until:
-                    writer.write(b"-ERR LOADING Redis is loading the dataset in memory\r\n")
+                if time.monotonic() < state.reboot_until or act == "quarantine":
+                    if act == "quarantine":
+                        self.logger.emit(src_ip=src_ip, src_port=src_port, dst_port=self.redis_port, transport="tcp", protocol="redis", connection_id=cid, event_type="command", outcome="failure", command=cmd, details="policy=quarantine")
+                        writer.write(b"-ERR server busy\r\n")
+                    else:
+                        writer.write(b"-ERR LOADING Redis is loading the dataset in memory\r\n")
                     await writer.drain()
                     break
                 if cmd == "QUIT":
@@ -419,9 +437,9 @@ class EdgeServerDevice:
                 elif cmd == "AUTH":
                     eu, ep = self._effective_credentials(state)
                     user, pwd = (args[1], args[2]) if len(args) >= 3 else (eu, args[1] if len(args) == 2 else "")
-                    ok = hmac.compare_digest(user, eu) and hmac.compare_digest(pwd, ep)
-                    self.logger.emit(src_ip=src_ip, src_port=src_port, dst_port=self.redis_port, transport="tcp", protocol="redis", connection_id=cid, event_type="auth_attempt", outcome="success" if ok else "failure", username=user, password=pwd)
-                    writer.write(b"+OK\r\n" if ok else b"-WRONGPASS invalid username-password pair\r\n")
+                    ok = (act != "deny_auth") and hmac.compare_digest(user, eu) and hmac.compare_digest(pwd, ep)
+                    self.logger.emit(src_ip=src_ip, src_port=src_port, dst_port=self.redis_port, transport="tcp", protocol="redis", connection_id=cid, event_type="auth_attempt", outcome="success" if ok else "failure", username=user, password=pwd, details="policy=deny_auth" if act == "deny_auth" else None)
+                    writer.write(b"+OK\r\n" if ok else (b"-ERR account temporarily locked\r\n" if act == "deny_auth" else b"-WRONGPASS invalid username-password pair\r\n"))
                 elif cmd == "INFO":
                     self.logger.emit(src_ip=src_ip, src_port=src_port, dst_port=self.redis_port, transport="tcp", protocol="redis", connection_id=cid, event_type="read", outcome="success", command="INFO")
                     ver = s.get("edge", {}).get("redis_version", "7.2.4")
@@ -437,14 +455,22 @@ class EdgeServerDevice:
                     writer.write(_resp_bulk(state.kv.get(args[1])))
                 elif cmd == "SET" and len(args) >= 3:
                     k, v = sanitize_form_value(args[1], "", 64), sanitize_form_value(args[2], "", 256)
-                    if k and len(state.kv) < 64:
-                        state.kv[k] = v
-                    self.logger.emit(src_ip=src_ip, src_port=src_port, dst_port=self.redis_port, transport="tcp", protocol="redis", connection_id=cid, event_type="write", outcome="success", command=f"SET {k}")
-                    writer.write(b"+OK\r\n")
+                    if act == "read_only":
+                        self.logger.emit(src_ip=src_ip, src_port=src_port, dst_port=self.redis_port, transport="tcp", protocol="redis", connection_id=cid, event_type="write", outcome="failure", command=f"SET {k}", details="policy=read_only")
+                        writer.write(b"-READONLY You can't write against a read only replica.\r\n")
+                    else:
+                        if k and len(state.kv) < 64:
+                            state.kv[k] = v
+                        self.logger.emit(src_ip=src_ip, src_port=src_port, dst_port=self.redis_port, transport="tcp", protocol="redis", connection_id=cid, event_type="write", outcome="success", command=f"SET {k}")
+                        writer.write(b"+OK\r\n")
                 elif cmd == "DEL" and len(args) >= 2:
-                    removed = sum(1 for k in args[1:] if state.kv.pop(k, None) is not None)
-                    self.logger.emit(src_ip=src_ip, src_port=src_port, dst_port=self.redis_port, transport="tcp", protocol="redis", connection_id=cid, event_type="write", outcome="success", command=f"DEL {args[1]}")
-                    writer.write(f":{removed}\r\n".encode("ascii"))
+                    if act == "read_only":
+                        self.logger.emit(src_ip=src_ip, src_port=src_port, dst_port=self.redis_port, transport="tcp", protocol="redis", connection_id=cid, event_type="write", outcome="failure", command=f"DEL {args[1]}", details="policy=read_only")
+                        writer.write(b"-READONLY You can't write against a read only replica.\r\n")
+                    else:
+                        removed = sum(1 for k in args[1:] if state.kv.pop(k, None) is not None)
+                        self.logger.emit(src_ip=src_ip, src_port=src_port, dst_port=self.redis_port, transport="tcp", protocol="redis", connection_id=cid, event_type="write", outcome="success", command=f"DEL {args[1]}")
+                        writer.write(f":{removed}\r\n".encode("ascii"))
                 elif cmd == "CONFIG" and len(args) >= 3 and args[1].upper() == "GET":
                     self.logger.emit(src_ip=src_ip, src_port=src_port, dst_port=self.redis_port, transport="tcp", protocol="redis", connection_id=cid, event_type="read", outcome="success", command=f"CONFIG GET {args[2]}")
                     writer.write(_resp_array(["port", str(self.redis_port)]) if args[2] in ("*", "port") else _resp_array([]))

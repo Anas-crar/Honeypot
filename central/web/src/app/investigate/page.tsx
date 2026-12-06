@@ -208,6 +208,32 @@ export default function InvestigatePage() {
                     ))
                   )}
 
+                  <p className="eyebrow" style={{ marginTop: 8 }}>Adaptation Decisions ({(detail.decisions || []).length})</p>
+                  {(detail.decisions || []).length === 0 ? (
+                    <div className="empty-state">No adaptive actions recorded for this attacker IP yet.</div>
+                  ) : (
+                    (detail.decisions || []).map((dec) => {
+                      const conf = Object.keys(dec.confirmed_sensors || {});
+                      return (
+                        <div className="timeline-entry" style={{ borderLeft: "3px solid var(--cyan)" }} key={dec.decision_id}>
+                          <div style={{ display: "flex", justifyContent: "space-between", gap: 8, marginBottom: 4 }}>
+                            <strong>Action: {dec.chosen_action} ({dec.stage} | {dec.area.toUpperCase()})</strong>
+                            <span className={`badge ${conf.length > 0 ? "ok" : "warn"}`}>
+                              {conf.length > 0 ? `confirmed: ${conf.join(", ")}` : "pending sensor"}
+                            </span>
+                          </div>
+                          <div className="muted" style={{ marginBottom: 4 }}>{dec.reason}</div>
+                          <div className="muted" style={{ fontSize: 11 }}>
+                            Outcome: {dec.outcome}
+                            {dec.reward !== null && dec.reward !== undefined ? ` (reward=${dec.reward.toFixed(2)})` : ""}
+                            {" · "}Score: {dec.score_before.toFixed(3)} &rarr;{" "}
+                            {dec.score_after !== null && dec.score_after !== undefined ? dec.score_after.toFixed(3) : "-"}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+
                   <p className="eyebrow" style={{ marginTop: 8 }}>Raw Event Timeline ({detail.events.length})</p>
                   {detail.events.map((ev) => {
                     const isLinked = linkedEventIds.has(ev.event_id);

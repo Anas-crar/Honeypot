@@ -189,6 +189,48 @@ def running_device_info() -> tuple[str | None, str]:
     return dev, ("running" if is_running else "stopped")
 
 
+def write_actions_file(
+    actions: list[dict[str, Any]],
+    *,
+    reset_nonce: int,
+    supported_actions: set[str],
+    protected_ips: set[str],
+) -> tuple[list[str], list[str]]:
+    """Persist non-expired supported per-IP policies atomically inside a mounted policy directory."""
+    policy_dir = STATE_DIR / "policy"
+    policy_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(policy_dir, 0o755)
+    path = policy_dir / "actions.json"
+    now_iso = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + ".000000Z"
+    policy_map: dict[str, dict[str, str]] = {}
+    applied_ids: list[str] = []
+    unsupported_ids: list[str] = []
+
+    for item in actions:
+        aid = str(item.get("action_id", ""))
+        src_ip = str(item.get("src_ip", "")).strip()
+        act = str(item.get("action", "observe")).strip().lower()
+        exp = str(item.get("expires_at", ""))
+        if not aid or not src_ip or exp <= now_iso:
+            continue
+        if src_ip in protected_ips:
+            continue
+        if act not in supported_actions and act != "observe":
+            unsupported_ids.append(aid)
+            continue
+        policy_map[src_ip] = {"action": act, "expires_at": exp}
+        applied_ids.append(aid)
+
+    payload = json.dumps({"reset_nonce": int(reset_nonce), "actions": policy_map}, sort_keys=True)
+    existing = path.read_text(encoding="utf-8") if path.exists() else ""
+    if payload != existing:
+        tmp = policy_dir / "actions.json.tmp"
+        tmp.write_text(payload, encoding="utf-8")
+        tmp.chmod(0o644)
+        os.replace(tmp, path)
+    return applied_ids, unsupported_ids
+
+
 def start_device_container(
     sensor_id: str,
     device_id: str,
@@ -196,6 +238,7 @@ def start_device_container(
     lab_mac: str,
     iface: str,
     settings: dict[str, Any],
+    protected_ips: set[str] | None = None,
 ) -> None:
     ensure_isolation_network()
     STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -209,6 +252,16 @@ def start_device_container(
 
     settings_file = STATE_DIR / "effective_settings.yaml"
     settings_file.write_text(yaml.safe_dump(eff, sort_keys=False), encoding="utf-8")
+
+    policy_dir = STATE_DIR / "policy"
+    policy_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(policy_dir, 0o755)
+    actions_file = policy_dir / "actions.json"
+    if not actions_file.exists():
+        actions_file.write_text(json.dumps({"reset_nonce": 0, "actions": {}}), encoding="utf-8")
+    actions_file.chmod(0o644)
+
+    prot_list = ",".join(sorted({"127.0.0.1", lab_ip} | set(protected_ips or set()) - {""}))
 
     sync_host_hostname(iface, str(eff.get("hostname", "")))
 
@@ -226,6 +279,9 @@ def start_device_container(
         "--tmpfs", "/tmp:rw,noexec,nosuid,size=32m",
         "--label", f"trapsig.device={device_id}",
         "-v", f"{settings_file}:/app/effective_settings.yaml:ro",
+        "-v", f"{policy_dir}:/app/policy:ro",
+        "-e", "TRAPSIG_ACTIONS_FILE=/app/policy/actions.json",
+        "-e", f"TRAPSIG_PROTECTED_IPS={prot_list}",
         "-v", f"{LOG_DIR}:/var/log/trapsig",
         "-e", "TRAPSIG_SETTINGS_FILE=/app/effective_settings.yaml",
         "-e", f"TRAPSIG_SENSOR_ID={sensor_id}",
@@ -247,6 +303,9 @@ def stop_device_container() -> None:
     settings_file = STATE_DIR / "effective_settings.yaml"
     if settings_file.exists():
         settings_file.unlink()
+    actions_file = STATE_DIR / "policy" / "actions.json"
+    if actions_file.exists():
+        actions_file.write_text(json.dumps({"reset_nonce": 0, "actions": {}}), encoding="utf-8")
 
 
 def ensure_device_image(cfg: dict[str, Any], device_id: str, hb_payload: dict[str, Any]) -> None:
@@ -320,6 +379,9 @@ def main() -> int:
 
     applied_digest = ""
     fb_checked = False
+    pending_applied_ids: list[str] = []
+    pending_unsupported_ids: list[str] = []
+    confirmed_reset_nonce = 0
     while not stop_flag:
         try:
             ensure_isolation_network(cfg)
@@ -342,22 +404,38 @@ def main() -> int:
             "memory_used_mb": mem_used,
             "running_device": cur_dev,
             "device_status": cur_status,
+            "applied_action_ids": pending_applied_ids,
+            "unsupported_action_ids": pending_unsupported_ids,
+            "confirmed_reset_nonce": confirmed_reset_nonce,
         }
         try:
             resp = post_heartbeat(cfg, hb_payload)
             desired = resp.get("desired_device")
             settings = resp.get("settings")
+            central_ip = str(cfg.get("central_ip", "")).strip()
+            protected = {p for p in ("127.0.0.1", central_ip, lab_ip) if p}
             if desired and settings and lab_ip:
+                sup_set = set(settings.get("supported_actions") or ["observe"]) | {"observe"}
                 want_digest = settings_digest(desired, lab_ip, lab_mac, settings)
                 if cur_dev != desired or cur_status != "running" or want_digest != applied_digest:
                     if cur_dev and cur_dev != desired:
                         stop_device_container()
                     ensure_device_image(cfg, desired, hb_payload)
-                    start_device_container(sensor_id, desired, lab_ip, lab_mac, iface, settings)
+                    start_device_container(sensor_id, desired, lab_ip, lab_mac, iface, settings, protected_ips=protected)
                     applied_digest = want_digest
+                srv_nonce = int(resp.get("reset_nonce") or 0)
+                pending_applied_ids, pending_unsupported_ids = write_actions_file(
+                    resp.get("active_actions") or [],
+                    reset_nonce=srv_nonce,
+                    supported_actions=sup_set,
+                    protected_ips=protected,
+                )
+                confirmed_reset_nonce = srv_nonce
             elif not desired and cur_dev is not None:
                 stop_device_container()
                 applied_digest = ""
+                pending_applied_ids = []
+                pending_unsupported_ids = []
         except subprocess.CalledProcessError as exc:
             err_tail = (exc.stderr or "").strip().splitlines()[-3:]
             print(f"Heartbeat/reconcile error: {exc} | {' '.join(err_tail)}", file=sys.stderr)

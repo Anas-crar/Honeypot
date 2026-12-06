@@ -543,13 +543,37 @@ def run_plc_tamper(
 
     with socket.create_connection((ip, modbus_port), timeout=5.0) as sock:
         r1 = _modbus_exchange(sock, 1, struct.pack(">BHH", 3, 0, 5))
-        _step(results, "Modbus FC3 read holding registers", len(r1) >= 9, f"{len(r1)} bytes")
+        r1_ok = len(r1) >= 9 and not (r1[7] & 0x80)
+        _step(
+            results,
+            "Modbus FC3 read holding registers",
+            r1_ok,
+            f"OK ({len(r1)} bytes)" if r1_ok else f"Modbus exception 0x{r1[8]:02x}" if len(r1) >= 9 else "short reply",
+        )
         r2 = _modbus_exchange(sock, 2, struct.pack(">BHH", 1, 0, 4))
-        _step(results, "Modbus FC1 read coils", len(r2) >= 9, f"{len(r2)} bytes")
+        r2_ok = len(r2) >= 9 and not (r2[7] & 0x80)
+        _step(
+            results,
+            "Modbus FC1 read coils",
+            r2_ok,
+            f"OK ({len(r2)} bytes)" if r2_ok else f"Modbus exception 0x{r2[8]:02x}" if len(r2) >= 9 else "short reply",
+        )
         w1 = _modbus_exchange(sock, 3, struct.pack(">BHH", 6, 1, 950))
-        _step(results, "Modbus FC6 write setpoint reg[1]=950", len(w1) >= 12, f"{len(w1)} bytes")
+        w1_ok = len(w1) >= 12 and not (w1[7] & 0x80)
+        _step(
+            results,
+            "Modbus FC6 write setpoint reg[1]=950",
+            w1_ok,
+            "write accepted" if w1_ok else f"Modbus exception 0x{w1[8]:02x}" if len(w1) >= 9 else "short reply",
+        )
         w2 = _modbus_exchange(sock, 4, struct.pack(">BHH", 5, 0, 0x0000))
-        _step(results, "Modbus FC5 force coil[0]=OFF", len(w2) >= 12, f"{len(w2)} bytes")
+        w2_ok = len(w2) >= 12 and not (w2[7] & 0x80)
+        _step(
+            results,
+            "Modbus FC5 force coil[0]=OFF",
+            w2_ok,
+            "write accepted" if w2_ok else f"Modbus exception 0x{w2[8]:02x}" if len(w2) >= 9 else "short reply",
+        )
 
     try:
         import ftplib
@@ -578,3 +602,74 @@ SCENARIO_RUNNERS = {
     "ssh-intrusion": run_ssh_intrusion,
     "plc-tamper": run_plc_tamper,
 }
+
+
+def run_demo(
+    pack: dict[str, Any],
+    scenario_name: str,
+    *,
+    wait_seconds: float = 25.0,
+    creds_override: tuple[str, str] | None = None,
+) -> dict[str, Any]:
+    """Run scenario once, wait for a sensor-confirmed adaptation, run again, and compare."""
+    targets = validate_lab_pack(pack)
+    spec = SCENARIOS[scenario_name]
+    required_sensor = None
+    if spec.requires:
+        tgt = find_target(targets, spec.requires)
+        required_sensor = str(tgt.get("sensor_id") or "")
+    else:
+        find_target(targets, None)
+
+    before_state = _https_central_request(pack, "GET", "/api/simulator/adaptation")
+    seen_ids = {str(d.get("decision_id")) for d in before_state.get("decisions") or []}
+
+    print(f"=== DEMO RUN 1 (Before Adaptation): {scenario_name} ===")
+    before_results = SCENARIO_RUNNERS[scenario_name](targets, creds_override)
+
+    print(f"\nWaiting up to {int(wait_seconds)}s for Central adaptation + sensor confirmation...")
+    deadline = time.monotonic() + max(2.0, wait_seconds)
+    confirmed_dec: dict[str, Any] | None = None
+    while time.monotonic() < deadline:
+        snap = _https_central_request(pack, "GET", "/api/simulator/adaptation")
+        for dec in snap.get("decisions") or []:
+            did = str(dec.get("decision_id", ""))
+            if did in seen_ids:
+                continue
+            confirmed = dec.get("confirmed_sensors") or {}
+            targets_list = list(dec.get("target_sensors") or [])
+            if required_sensor and required_sensor in targets_list:
+                ready = required_sensor in confirmed
+            elif targets_list:
+                ready = all(s in confirmed for s in targets_list)
+            else:
+                ready = len(confirmed) > 0
+            if ready:
+                confirmed_dec = dec
+                break
+        if confirmed_dec is not None:
+            break
+        time.sleep(1.5)
+
+    if confirmed_dec is None:
+        return {
+            "confirmed": False,
+            "before": before_results,
+            "after": [],
+            "decision": None,
+            "error": f"No sensor-confirmed adaptation arrived within {int(wait_seconds)}s.",
+        }
+
+    print(
+        f"Confirmed adaptation: action={confirmed_dec['chosen_action']} "
+        f"(context={confirmed_dec['context']}, sensors={', '.join((confirmed_dec.get('confirmed_sensors') or {}).keys())}, "
+        f"demo_mode={confirmed_dec.get('demo_mode')})"
+    )
+    print(f"\n=== DEMO RUN 2 (After Adaptation): {scenario_name} ===")
+    after_results = SCENARIO_RUNNERS[scenario_name](targets, creds_override)
+    return {
+        "confirmed": True,
+        "before": before_results,
+        "after": after_results,
+        "decision": confirmed_dec,
+    }

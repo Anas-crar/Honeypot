@@ -233,9 +233,22 @@ def create_sensor_app(
         updated = active_store.update_heartbeat(body.sensor_id, body.model_dump())
         if updated is None:
             raise HTTPException(status_code=401, detail="Sensor not registered")
+        active_store.record_sensor_confirmations(
+            body.sensor_id,
+            body.applied_action_ids,
+            body.unsupported_action_ids,
+            body.confirmed_reset_nonce,
+        )
+        try:
+            active_store.evaluate_adaptations()
+        except Exception:
+            pass
+        actions, reset_nonce = active_store.active_actions_for_sensor(body.sensor_id)
         return SensorHeartbeatResponse(
             desired_device=updated.get("desired_device"),
             settings=active_store.effective_settings(updated),
+            active_actions=actions,
+            reset_nonce=reset_nonce,
         )
 
     @app.get("/api/simulator/targets")
@@ -253,6 +266,18 @@ def create_sensor_app(
     ) -> dict[str, Any]:
         _authenticate_simulator(active_store, authorization)
         return active_store.check_preflight_marker(body.marker)
+
+    @app.get("/api/simulator/adaptation")
+    def simulator_adaptation(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+        _authenticate_simulator(active_store, authorization)
+        active_store.evaluate_adaptations()
+        ov = active_store.get_adaptation_overview()
+        return {
+            "demo_mode": ov["demo_mode"],
+            "outcome_window_seconds": ov["outcome_window_seconds"],
+            "active_actions": ov["active_actions"],
+            "decisions": ov["decisions"],
+        }
 
     return app
 

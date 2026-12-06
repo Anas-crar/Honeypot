@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import type { DetectionRecord, EngineStatusMap, SensorInfo, TrapEvent } from "@/lib/types";
+import type { AdaptationOverview, DetectionRecord, EngineStatusMap, SensorInfo, TrapEvent } from "@/lib/types";
 
 const SLOTS = ["pi", "vm-a", "vm-b", "vm-c"];
 
@@ -18,25 +18,33 @@ export default function OverviewPage() {
   const [detections, setDetections] = useState<DetectionRecord[]>([]);
   const [detectionsTotal, setDetectionsTotal] = useState<number>(0);
   const [engines, setEngines] = useState<EngineStatusMap | null>(null);
+  const [adapt, setAdapt] = useState<AdaptationOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
     async function load() {
       try {
-        const [sRes, eRes, dRes] = await Promise.all([
+        const [sRes, eRes, dRes, aRes] = await Promise.all([
           fetch("/api/sensors", { cache: "no-store" }),
           fetch("/api/events?limit=15", { cache: "no-store" }),
           fetch("/api/detections?limit=10", { cache: "no-store" }),
+          fetch("/api/adaptation", { cache: "no-store" }),
         ]);
-        if (!sRes.ok || !eRes.ok || !dRes.ok) throw new Error("Central API returned an error");
-        const [sJson, eJson, dJson] = await Promise.all([sRes.json(), eRes.json(), dRes.json()]);
+        if (!sRes.ok || !eRes.ok || !dRes.ok || !aRes.ok) throw new Error("Central API returned an error");
+        const [sJson, eJson, dJson, aJson] = await Promise.all([
+          sRes.json(),
+          eRes.json(),
+          dRes.json(),
+          aRes.json(),
+        ]);
         if (!active) return;
         setSensors(sJson.sensors || []);
         setEvents(eJson.events || []);
         setDetections(dJson.detections || []);
         setDetectionsTotal(typeof dJson.total === "number" ? dJson.total : (dJson.detections || []).length);
         setEngines(dJson.engines || null);
+        setAdapt(aJson);
         setError(null);
       } catch (err) {
         if (active) setError(err instanceof Error ? err.message : "Failed to reach Central API");
@@ -52,6 +60,8 @@ export default function OverviewPage() {
 
   const byId = Object.fromEntries(sensors.map((s) => [s.sensor_id, s]));
   const onlineCount = sensors.filter((s) => s.online).length;
+  const confirmedActionsCount = (adapt?.active_actions || []).filter((a) => a.status === "confirmed").length;
+  const recentDecisions = (adapt?.decisions || []).slice(0, 6);
 
   return (
     <div>
@@ -59,11 +69,14 @@ export default function OverviewPage() {
         <div>
           <p className="eyebrow">Operations &middot; Overview</p>
           <h2>System Overview</h2>
-          <p className="lede">Live sensor health, active devices, and recent detections.</p>
+          <p className="lede">Live sensor health, active devices, detections, and confirmed adaptations.</p>
         </div>
-        <Link href="/honeypots">
-          <button type="button">Manage Sensors</button>
-        </Link>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          {adapt?.demo_mode && <span className="badge warn">Demo Mode ON</span>}
+          <Link href="/honeypots">
+            <button type="button">Manage Sensors</button>
+          </Link>
+        </div>
       </div>
 
       {error && <div className="error">{error}</div>}
@@ -86,8 +99,8 @@ export default function OverviewPage() {
         </div>
         <div className="stat">
           <small>Adaptations</small>
-          <strong>0</strong>
-          <span>Added in Stage 5</span>
+          <strong>{confirmedActionsCount}</strong>
+          <span>{recentDecisions.length} total decision(s)</span>
         </div>
       </div>
 
@@ -121,6 +134,54 @@ export default function OverviewPage() {
             </div>
           );
         })}
+      </div>
+
+      <div className="card">
+        <header>
+          <h3>Latest Adaptations</h3>
+          <Link href="/adaptive-defence">Open Adaptive Defence</Link>
+        </header>
+        <div className="card-body">
+          {recentDecisions.length === 0 ? (
+            <div className="empty-state">
+              No adaptations triggered yet. When an attack detection triggers a response, the decision and sensor confirmation appear here.
+            </div>
+          ) : (
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Attacker</th>
+                    <th>Context</th>
+                    <th>Action</th>
+                    <th>Confirmed Sensors</th>
+                    <th>Outcome</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {recentDecisions.map((dec) => {
+                    const conf = Object.keys(dec.confirmed_sensors || {});
+                    return (
+                      <tr key={dec.decision_id}>
+                        <td>{dec.created_at}</td>
+                        <td>{dec.src_ip}</td>
+                        <td>{dec.stage} | {dec.area.toUpperCase()}</td>
+                        <td><strong>{dec.chosen_action}</strong></td>
+                        <td>
+                          <span className={`badge ${conf.length > 0 ? "ok" : "warn"}`}>
+                            {conf.length > 0 ? conf.join(", ") : "pending"}
+                          </span>
+                        </td>
+                        <td>{dec.outcome}{dec.reward !== null && dec.reward !== undefined ? ` (${dec.reward.toFixed(2)})` : ""}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="card">

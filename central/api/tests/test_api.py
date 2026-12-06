@@ -266,3 +266,156 @@ def test_stage4_sessions_detections_simulator_api_and_clear(tmp_path: Path) -> N
         assert cleared["cleared_events"] == 2
         assert admin.get("/api/detections").json()["total"] == 0
         assert len(admin.get("/api/sensors").json()["sensors"]) == 1
+
+
+def test_stage5_adaptation_heartbeat_confirmation_and_reset(tmp_path: Path) -> None:
+    store = InMemoryStore(devices_dir=REPO_ROOT / "devices")
+    certs_dir = tmp_path / "certs"
+    ensure_ca_and_server_cert(certs_dir, ["10.113.137.47"])
+
+    with (
+        TestClient(create_admin_app(store=store, certs_dir=certs_dir)) as admin,
+        TestClient(create_sensor_app(store=store, certs_dir=certs_dir)) as sensor,
+    ):
+        c = admin.post("/api/join-codes", json={"sensor_id": "pi", "central_lab_ip": "10.113.137.47"}).json()["code"]
+        tok = sensor.post("/api/sensors/join", json={"code": c, "arch": "arm64", "lab_ip": "10.113.137.120"}).json()["token"]
+
+        # Enable Demo Mode cleanly.
+        cfg = admin.post("/api/adaptation/config", json={"demo_mode": True}).json()
+        assert cfg["demo_mode"] is True
+        assert cfg["outcome_window_seconds"] == 60
+
+        # Heartbeat puts pi running ip-camera.
+        hb1 = sensor.post(
+            "/api/sensors/heartbeat",
+            headers={"Authorization": f"Bearer {tok}"},
+            json={
+                "sensor_id": "pi",
+                "lab_ip": "10.113.137.120",
+                "arch": "arm64",
+                "memory_total_mb": 3795,
+                "memory_used_mb": 350,
+                "running_device": "ip-camera",
+                "device_status": "running",
+            },
+        ).json()
+        assert hb1["active_actions"] == []
+
+        # Attacker performs manipulation (setting tamper + firmware upload) on ip-camera.
+        store.ingest_event_batch(
+            "pi",
+            [
+                {
+                    "schema_version": "1.0",
+                    "event_id": "ev-adapt-1",
+                    "event_time": store.events[0]["event_time"] if store.events else "2026-12-06T12:00:00Z",
+                    "sensor_id": "pi",
+                    "device_id": "ip-camera",
+                    "src_ip": "10.113.137.55",
+                    "dst_port": 80,
+                    "protocol": "http",
+                    "event_type": "upload_attempt",
+                    "outcome": "success",
+                    "path": "/system/upload",
+                },
+            ],
+        )
+        # Ensure event timestamp is within quiet window for open session.
+        from store import utc_iso
+
+        store.events[-1]["event_time"] = utc_iso()
+
+        # Next heartbeat receives read_only (unconfirmed until sensor confirms on subsequent heartbeat).
+        hb2 = sensor.post(
+            "/api/sensors/heartbeat",
+            headers={"Authorization": f"Bearer {tok}"},
+            json={
+                "sensor_id": "pi",
+                "lab_ip": "10.113.137.120",
+                "arch": "arm64",
+                "memory_total_mb": 3795,
+                "memory_used_mb": 350,
+                "running_device": "ip-camera",
+                "device_status": "running",
+            },
+        ).json()
+        assert len(hb2["active_actions"]) == 1
+        act = hb2["active_actions"][0]
+        assert act["action"] == "read_only"
+        assert act["src_ip"] == "10.113.137.55"
+
+        # Before sensor ack, active action must NOT show as confirmed.
+        pre_overview = admin.get("/api/adaptation").json()
+        assert pre_overview["decisions"][0]["confirmed_sensors"] == {}
+
+        # Sensor acks applied action on next heartbeat -> now confirmed!
+        sensor.post(
+            "/api/sensors/heartbeat",
+            headers={"Authorization": f"Bearer {tok}"},
+            json={
+                "sensor_id": "pi",
+                "lab_ip": "10.113.137.120",
+                "arch": "arm64",
+                "memory_total_mb": 3795,
+                "memory_used_mb": 350,
+                "running_device": "ip-camera",
+                "device_status": "running",
+                "applied_action_ids": [act["action_id"]],
+            },
+        )
+        post_overview = admin.get("/api/adaptation").json()
+        assert "pi" in post_overview["decisions"][0]["confirmed_sensors"]
+        assert post_overview["active_actions"][0]["status"] == "confirmed"
+
+        # Session detail exposes decisions alongside events & detections.
+        sess_id = admin.get("/api/sessions").json()["sessions"][0]["session_id"]
+        detail = admin.get(f"/api/sessions/{sess_id}").json()
+        assert len(detail["decisions"]) == 1
+
+        # Reset clears active actions & increments reset_nonce, keeping raw events + decision history.
+        rst = admin.post("/api/adaptation/reset").json()
+        assert rst["reset_nonce"] == 1
+        assert rst["active_actions"] == []
+        assert len(rst["decisions"]) == 1
+        assert len(admin.get("/api/events").json()["events"]) == 1
+
+        # Sensor acks reset_nonce -> reset_status shows confirmed.
+        sensor.post(
+            "/api/sensors/heartbeat",
+            headers={"Authorization": f"Bearer {tok}"},
+            json={
+                "sensor_id": "pi",
+                "lab_ip": "10.113.137.120",
+                "arch": "arm64",
+                "memory_total_mb": 3795,
+                "memory_used_mb": 350,
+                "running_device": "ip-camera",
+                "device_status": "running",
+                "confirmed_reset_nonce": 1,
+            },
+        )
+        ack_view = admin.get("/api/adaptation").json()
+        assert ack_view["reset_status"][0]["confirmed"] is True
+
+        # Pre-reset events must not re-create an active action on subsequent evaluate cycles.
+        hb3 = sensor.post(
+            "/api/sensors/heartbeat",
+            headers={"Authorization": f"Bearer {tok}"},
+            json={
+                "sensor_id": "pi",
+                "lab_ip": "10.113.137.120",
+                "arch": "arm64",
+                "memory_total_mb": 3795,
+                "memory_used_mb": 350,
+                "running_device": "ip-camera",
+                "device_status": "running",
+                "confirmed_reset_nonce": 1,
+            },
+        ).json()
+        assert hb3["active_actions"] == []
+
+        # Simulator read-only adaptation endpoint requires simulator bearer token.
+        assert sensor.get("/api/simulator/adaptation").status_code == 401
+        pack = admin.post("/api/simulator/pack", json={"central_lab_ip": "10.113.137.47"}).json()
+        sim_view = sensor.get("/api/simulator/adaptation", headers={"Authorization": f"Bearer {pack['token']}"}).json()
+        assert sim_view["demo_mode"] is True

@@ -12,7 +12,17 @@ from typing import Any
 import yaml
 from elasticsearch import Elasticsearch
 
-from detection import DetectionRule, evaluate_all_sessions, load_rules
+from adaptation import (
+    OUTCOME_WINDOW_DEMO_S,
+    OUTCOME_WINDOW_NORMAL_S,
+    BanditState,
+    apply_reward_update,
+    compute_reward,
+    reset_live_scores,
+    scores_snapshot,
+    select_action,
+)
+from detection import DetectionRule, evaluate_all_sessions, load_rules, parse_iso_ts
 
 _DEFAULT_DEV_DIR = Path("/opt/trapsig/devices")
 if not _DEFAULT_DEV_DIR.exists() and len(Path(__file__).resolve().parents) > 2:
@@ -26,7 +36,13 @@ SENSORS_INDEX = "trapsig-sensors"
 JOIN_CODES_INDEX = "trapsig-join-codes"
 SIMULATOR_TOKENS_INDEX = "trapsig-sim-tokens"
 CONFIG_INDEX = "trapsig-config"
+ADAPT_STATE_INDEX = "trapsig-adapt-state"
+DECISIONS_INDEX = "trapsig-decisions"
+ACTIVE_ACTIONS_INDEX = "trapsig-actions"
 SYSTEM_INDEX_PREFIX = "trapsig-system"
+
+STAGE_RANK = {"recon": 1, "credentials": 2, "intrusion": 3, "manipulation": 4}
+DEFAULT_ACTION_TTL_S = 300
 
 VALID_EVENT_TYPES = frozenset({
     "connect", "disconnect", "auth_attempt", "command", "http_request",
@@ -152,6 +168,8 @@ class BaseStore:
                 "name": str(cfg.get("name", child.name)),
                 "vendor": str(cfg.get("vendor", "")),
                 "model": str(cfg.get("model", "")),
+                "area": str(cfg.get("area", "it")),
+                "supported_actions": list(cfg.get("supported_actions") or ["observe"]),
                 "services": cfg.get("services", []),
                 "requirements": cfg.get("requirements", {}),
             })
@@ -254,7 +272,323 @@ class BaseStore:
             if ev.get("event_id") in wanted_ids
         ]
         events.sort(key=lambda ev: str(ev.get("event_time", "")))
-        return {"session": target, "events": events, "detections": target.get("detections", [])}
+        decisions = [
+            d
+            for d in self.list_decisions(limit=100)
+            if d.get("session_id") == session_id or d.get("src_ip") == target["src_ip"]
+        ]
+        return {"session": target, "events": events, "detections": target.get("detections", []), "decisions": decisions}
+
+    # --- Stage 5 Adaptation persistence primitives & shared orchestrator ---
+    def get_bandit_meta(self) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def save_bandit_meta(self, meta: dict[str, Any]) -> None:
+        raise NotImplementedError
+
+    def list_decisions(self, limit: int = 100) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    def save_decision(self, doc: dict[str, Any]) -> None:
+        raise NotImplementedError
+
+    def list_active_actions(self) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    def save_active_actions(self, actions: list[dict[str, Any]]) -> None:
+        raise NotImplementedError
+
+    def clear_actions_for_sensor(self, sensor_id: str) -> None:
+        actions = [a for a in self.list_active_actions() if a.get("sensor_id") != sensor_id]
+        self.save_active_actions(actions)
+
+    def _bandit_state(self) -> BanditState:
+        meta = self.get_bandit_meta()
+        return BanditState.from_dict(meta.get("bandit") or {})
+
+    def _save_bandit(self, state: BanditState, extra_meta: dict[str, Any] | None = None) -> dict[str, Any]:
+        meta = self.get_bandit_meta()
+        meta["bandit"] = state.to_dict()
+        if extra_meta:
+            meta.update(extra_meta)
+        self.save_bandit_meta(meta)
+        return meta
+
+    def set_demo_mode(self, enabled: bool) -> dict[str, Any]:
+        state = self._bandit_state()
+        state.demo_mode = bool(enabled)
+        self._save_bandit(state)
+        return self.get_adaptation_overview()
+
+    def reset_adaptation_scores(self) -> dict[str, Any]:
+        state = reset_live_scores(self._bandit_state())
+        meta = self.get_bandit_meta()
+        new_nonce = int(meta.get("reset_nonce", 0)) + 1
+        meta["bandit"] = state.to_dict()
+        meta["reset_nonce"] = new_nonce
+        meta["reset_acks"] = {}
+        meta["last_reset_at"] = utc_iso()
+        self.save_bandit_meta(meta)
+        self.save_active_actions([])
+        self.record_system_event("adaptation_reset", "central", f"Reset live scores (nonce={new_nonce})")
+        return self.get_adaptation_overview()
+
+    def active_actions_for_sensor(self, sensor_id: str) -> tuple[list[dict[str, Any]], int]:
+        now_iso = utc_iso()
+        actions = [
+            a
+            for a in self.list_active_actions()
+            if a.get("sensor_id") == sensor_id and str(a.get("expires_at", "")) > now_iso
+        ]
+        meta = self.get_bandit_meta()
+        return actions, int(meta.get("reset_nonce", 0))
+
+    def record_sensor_confirmations(
+        self,
+        sensor_id: str,
+        applied_ids: list[str],
+        unsupported_ids: list[str],
+        confirmed_reset_nonce: int = 0,
+    ) -> None:
+        now_iso = utc_iso()
+        if confirmed_reset_nonce > 0:
+            meta = self.get_bandit_meta()
+            acks = dict(meta.get("reset_acks") or {})
+            if acks.get(sensor_id) != confirmed_reset_nonce:
+                acks[sensor_id] = confirmed_reset_nonce
+                meta["reset_acks"] = acks
+                self.save_bandit_meta(meta)
+
+        applied_set = set(applied_ids)
+        unsup_set = set(unsupported_ids)
+        if not applied_set and not unsup_set:
+            return
+
+        actions = self.list_active_actions()
+        changed_actions = False
+        decision_confirms: dict[str, dict[str, str]] = {}
+        decision_unsup: dict[str, dict[str, str]] = {}
+        for act in actions:
+            aid = str(act.get("action_id", ""))
+            did = str(act.get("decision_id", ""))
+            if act.get("sensor_id") != sensor_id:
+                continue
+            if aid in applied_set:
+                if not act.get("confirmed_at"):
+                    act["confirmed_at"] = now_iso
+                    act["status"] = "confirmed"
+                    changed_actions = True
+                decision_confirms.setdefault(did, {})[sensor_id] = act["confirmed_at"]
+            elif aid in unsup_set:
+                if act.get("status") != "unsupported":
+                    act["status"] = "unsupported"
+                    changed_actions = True
+                decision_unsup.setdefault(did, {})[sensor_id] = "unsupported_by_device"
+        if changed_actions:
+            self.save_active_actions(actions)
+
+        if decision_confirms or decision_unsup:
+            for dec in self.list_decisions(limit=100):
+                did = str(dec.get("decision_id", ""))
+                if did not in decision_confirms and did not in decision_unsup:
+                    continue
+                conf = dict(dec.get("confirmed_sensors") or {})
+                conf.update(decision_confirms.get(did, {}))
+                dec["confirmed_sensors"] = conf
+                unsup = dict(dec.get("unsupported_sensors") or {})
+                unsup.update(decision_unsup.get(did, {}))
+                dec["unsupported_sensors"] = unsup
+                if conf and not dec.get("first_confirmed_at"):
+                    dec["first_confirmed_at"] = min(conf.values())
+                self.save_decision(dec)
+
+    def evaluate_adaptations(self) -> list[dict[str, Any]]:
+        now_dt = utc_now()
+        now_iso = utc_iso(now_dt)
+        now_ts = now_dt.timestamp()
+
+        # 1. Prune expired active actions cleanly.
+        existing_actions = self.list_active_actions()
+        active_actions = [a for a in existing_actions if str(a.get("expires_at", "")) > now_iso]
+        if len(active_actions) != len(existing_actions):
+            self.save_active_actions(active_actions)
+
+        bandit = self._bandit_state()
+        meta = self.get_bandit_meta()
+        last_reset_at = str(meta.get("last_reset_at") or "")
+        decisions = self.list_decisions(limit=150)
+
+        # 2. Rate pending decisions whose outcome window has elapsed since sensor confirmation.
+        bandit_dirty = False
+        for dec in decisions:
+            if dec.get("outcome") != "pending" or not dec.get("first_confirmed_at"):
+                continue
+            conf_ts = parse_iso_ts(dec["first_confirmed_at"])
+            win_s = int(dec.get("outcome_window_s") or (OUTCOME_WINDOW_DEMO_S if dec.get("demo_mode") else OUTCOME_WINDOW_NORMAL_S))
+            if conf_ts <= 0.0 or (now_ts - conf_ts) < win_s:
+                continue
+            target_devs = set(dec.get("target_devices") or [])
+            src_ip = str(dec.get("src_ip", ""))
+            follow_up = [
+                ev
+                for ev in self.list_events(limit=500, src_ip=src_ip)
+                if (not target_devs or ev.get("device_id") in target_devs)
+                and conf_ts <= parse_iso_ts(ev.get("event_time")) <= (conf_ts + win_s)
+            ]
+            out_info = compute_reward(str(dec.get("stage", "recon")), follow_up)
+            upd = apply_reward_update(
+                bandit,
+                src_ip=src_ip,
+                stage=str(dec.get("stage", "recon")),
+                area=str(dec.get("area", "it")),
+                action=str(dec.get("chosen_action", "observe")),
+                outcome_info=out_info,
+            )
+            dec["outcome"] = out_info["outcome"]
+            dec["reward"] = out_info["reward"]
+            dec["outcome_details"] = out_info
+            dec["score_after"] = upd["score_after"]
+            dec["score_updated"] = upd["score_updated"]
+            dec["outcome_note"] = upd["note"]
+            dec["rated_at"] = now_iso
+            self.save_decision(dec)
+            bandit_dirty = True
+
+        # 3. Select new adaptations for detected active attacker sessions without duplicating active policies.
+        sessions, _ = self.evaluate_detections()
+        sensors = self.list_sensors()
+        protected_ips = {str(s.get("lab_ip", "")).strip() for s in sensors if s.get("lab_ip")}
+        devices_meta = {d["id"]: d for d in self.list_devices()}
+
+        running_sensors = [s for s in sensors if s.get("running_device") and s.get("device_status") == "running"]
+        if not running_sensors:
+            running_sensors = [s for s in sensors if s.get("desired_device")]
+
+        for sess in sessions:
+            if sess.get("detection_count", 0) <= 0:
+                continue
+            if last_reset_at and str(sess.get("last_seen", "")) <= last_reset_at:
+                continue
+            src_ip = str(sess.get("src_ip", "")).strip()
+            if not src_ip or src_ip in protected_ips:
+                continue
+            stage = str(sess.get("attack_stage", "recon"))
+            if stage not in STAGE_RANK:
+                continue
+
+            cur_for_ip = [a for a in active_actions if a.get("src_ip") == src_ip]
+            cur_max_rank = max((STAGE_RANK.get(str(a.get("stage", "")), 0) for a in cur_for_ip), default=0)
+            if cur_for_ip and STAGE_RANK[stage] <= cur_max_rank:
+                continue
+
+            sess_devs = list(sess.get("devices") or [])
+            area = "ot" if any(devices_meta.get(d, {}).get("area") == "ot" for d in sess_devs) else "it"
+
+            supported_union: set[str] = {"observe"}
+            for rs in running_sensors:
+                dev_id = str(rs.get("running_device") or rs.get("desired_device") or "")
+                supported_union.update(devices_meta.get(dev_id, {}).get("supported_actions") or ["observe"])
+
+            pick = select_action(bandit, stage=stage, area=area, supported_actions=supported_union)
+            chosen = str(pick["chosen_action"])
+            dec_id = f"dec-{sess['session_id']}-{stage}-{int(now_ts)}"
+            ttl_iso = utc_iso(now_dt + timedelta(seconds=DEFAULT_ACTION_TTL_S))
+            win_s = OUTCOME_WINDOW_DEMO_S if bandit.demo_mode else OUTCOME_WINDOW_NORMAL_S
+
+            target_sensors: list[str] = []
+            target_devices: list[str] = []
+            unsupported_sensors: dict[str, str] = {}
+            new_actions: list[dict[str, Any]] = []
+
+            for rs in running_sensors:
+                sid = str(rs["sensor_id"])
+                dev_id = str(rs.get("running_device") or rs.get("desired_device") or "")
+                dev_sup = set(devices_meta.get(dev_id, {}).get("supported_actions") or ["observe"]) | {"observe"}
+                if chosen in dev_sup:
+                    target_sensors.append(sid)
+                    target_devices.append(dev_id)
+                    new_actions.append({
+                        "action_id": f"act-{sid}-{secrets.token_hex(4)}",
+                        "decision_id": dec_id,
+                        "sensor_id": sid,
+                        "device_id": dev_id,
+                        "src_ip": src_ip,
+                        "action": chosen,
+                        "stage": stage,
+                        "area": area,
+                        "created_at": now_iso,
+                        "expires_at": ttl_iso,
+                        "status": "pending",
+                        "confirmed_at": None,
+                    })
+                else:
+                    unsupported_sensors[sid] = f"{dev_id} does not support {chosen}"
+
+            # Replace any superseded lower-stage active actions for this attacker IP.
+            active_actions = [a for a in active_actions if a.get("src_ip") != src_ip] + new_actions
+            self.save_active_actions(active_actions)
+
+            mode_label = "greedy (Demo Mode)" if bandit.demo_mode else ("exploring" if pick["exploring"] else "exploiting")
+            dec_doc = {
+                "decision_id": dec_id,
+                "created_at": now_iso,
+                "session_id": sess["session_id"],
+                "src_ip": src_ip,
+                "context": pick["context"],
+                "stage": stage,
+                "area": area,
+                "choices": pick["choices"],
+                "chosen_action": chosen,
+                "exploring": pick["exploring"],
+                "demo_mode": bandit.demo_mode,
+                "target_sensors": target_sensors,
+                "target_devices": sorted(set(target_devices)),
+                "confirmed_sensors": {},
+                "first_confirmed_at": None,
+                "unsupported_sensors": unsupported_sensors,
+                "outcome": "pending",
+                "outcome_window_s": win_s,
+                "reward": None,
+                "score_before": pick["score_before"],
+                "score_after": None,
+                "score_updated": False,
+                "outcome_note": f"Waiting for sensor confirmation and {win_s}s outcome window",
+                "reason": f"Detected {stage} ({area.upper()}); {mode_label} chose {chosen} (est. {pick['score_before']:.2f}).",
+            }
+            self.save_decision(dec_doc)
+            decisions.insert(0, dec_doc)
+
+        if bandit_dirty:
+            self._save_bandit(bandit)
+        return decisions
+
+    def get_adaptation_overview(self) -> dict[str, Any]:
+        meta = self.get_bandit_meta()
+        bandit = BanditState.from_dict(meta.get("bandit") or {})
+        now_iso = utc_iso()
+        active_actions = [a for a in self.list_active_actions() if str(a.get("expires_at", "")) > now_iso]
+        sensors = self.list_sensors()
+        reset_nonce = int(meta.get("reset_nonce", 0))
+        acks = dict(meta.get("reset_acks") or {})
+        reset_status = [
+            {
+                "sensor_id": s["sensor_id"],
+                "online": bool(s.get("online")),
+                "confirmed": reset_nonce == 0 or int(acks.get(s["sensor_id"], 0)) >= reset_nonce,
+                "confirmed_nonce": int(acks.get(s["sensor_id"], 0)),
+            }
+            for s in sensors
+        ]
+        return {
+            "demo_mode": bandit.demo_mode,
+            "outcome_window_seconds": OUTCOME_WINDOW_DEMO_S if bandit.demo_mode else OUTCOME_WINDOW_NORMAL_S,
+            "reset_nonce": reset_nonce,
+            "last_reset_at": meta.get("last_reset_at"),
+            "reset_status": reset_status,
+            "active_actions": active_actions,
+            "decisions": self.list_decisions(limit=50),
+            "scores": scores_snapshot(bandit),
+        }
 
     def build_simulator_targets(self) -> list[dict[str, Any]]:
         sensors = self.list_sensors()
@@ -314,6 +648,9 @@ class InMemoryStore(BaseStore):
         self.detections: dict[str, dict[str, Any]] = {}
         self.simulator_tokens: set[str] = set()
         self.config: dict[str, Any] = {"session_quiet_seconds": 60}
+        self.bandit_meta: dict[str, Any] = {"bandit": BanditState().to_dict(), "reset_nonce": 0, "reset_acks": {}}
+        self.decisions: list[dict[str, Any]] = []
+        self.active_actions: list[dict[str, Any]] = []
         self.system_events: list[dict[str, Any]] = []
 
     def ensure_ready(self) -> None:
@@ -391,6 +728,7 @@ class InMemoryStore(BaseStore):
             return None
         doc["desired_device"] = device_id
         doc["overrides"] = overrides
+        self.clear_actions_for_sensor(sensor_id)
         self.record_system_event("device_assigned", sensor_id, f"Assigned {device_id} to {sensor_id}")
         return doc
 
@@ -499,6 +837,29 @@ class InMemoryStore(BaseStore):
             "cleared_detections": cleared_detections,
             "cleared_dead_letters": cleared_dead,
         }
+
+    def get_bandit_meta(self) -> dict[str, Any]:
+        return dict(self.bandit_meta)
+
+    def save_bandit_meta(self, meta: dict[str, Any]) -> None:
+        self.bandit_meta = dict(meta)
+
+    def list_decisions(self, limit: int = 100) -> list[dict[str, Any]]:
+        rows = sorted(self.decisions, key=lambda d: str(d.get("created_at", "")), reverse=True)
+        return [dict(r) for r in rows[:limit]]
+
+    def save_decision(self, doc: dict[str, Any]) -> None:
+        for i, cur in enumerate(self.decisions):
+            if cur.get("decision_id") == doc.get("decision_id"):
+                self.decisions[i] = dict(doc)
+                return
+        self.decisions.append(dict(doc))
+
+    def list_active_actions(self) -> list[dict[str, Any]]:
+        return [dict(a) for a in self.active_actions]
+
+    def save_active_actions(self, actions: list[dict[str, Any]]) -> None:
+        self.active_actions = [dict(a) for a in actions]
 
 
 class ElasticsearchStore(BaseStore):
@@ -639,6 +1000,7 @@ class ElasticsearchStore(BaseStore):
         )
         doc["desired_device"] = device_id
         doc["overrides"] = overrides
+        self.clear_actions_for_sensor(sensor_id)
         self.record_system_event("device_assigned", sensor_id, f"Assigned {device_id} to {sensor_id}")
         return doc
 
@@ -801,3 +1163,37 @@ class ElasticsearchStore(BaseStore):
                 pass
         self.record_system_event("data_cleared", "central", "Cleared events, detections and dead letters")
         return {"status": "cleared"}
+
+    def get_bandit_meta(self) -> dict[str, Any]:
+        try:
+            return dict(self.es.get(index=ADAPT_STATE_INDEX, id="state")["_source"])
+        except Exception:
+            return {"bandit": BanditState().to_dict(), "reset_nonce": 0, "reset_acks": {}}
+
+    def save_bandit_meta(self, meta: dict[str, Any]) -> None:
+        self.es.index(index=ADAPT_STATE_INDEX, id="state", document=meta, refresh="wait_for")
+
+    def list_decisions(self, limit: int = 100) -> list[dict[str, Any]]:
+        try:
+            resp = self.es.search(
+                index=DECISIONS_INDEX,
+                query={"match_all": {}},
+                size=min(limit, 500),
+                sort=[{"created_at": {"order": "desc", "unmapped_type": "date"}}],
+            )
+            return [hit["_source"] for hit in resp["hits"]["hits"]]
+        except Exception:
+            return []
+
+    def save_decision(self, doc: dict[str, Any]) -> None:
+        self.es.index(index=DECISIONS_INDEX, id=str(doc["decision_id"]), document=doc, refresh="wait_for")
+
+    def list_active_actions(self) -> list[dict[str, Any]]:
+        try:
+            doc = self.es.get(index=ACTIVE_ACTIONS_INDEX, id="current")["_source"]
+            return list(doc.get("actions") or [])
+        except Exception:
+            return []
+
+    def save_active_actions(self, actions: list[dict[str, Any]]) -> None:
+        self.es.index(index=ACTIVE_ACTIONS_INDEX, id="current", document={"actions": actions}, refresh="wait_for")

@@ -46,11 +46,16 @@ class SensorHeartbeatRequest(BaseModel):
     memory_used_mb: int = Field(default=0, ge=0)
     running_device: str | None = Field(default=None, max_length=64)
     device_status: str = Field(default="stopped", max_length=32)
+    applied_action_ids: list[str] = Field(default_factory=list)
+    unsupported_action_ids: list[str] = Field(default_factory=list)
+    confirmed_reset_nonce: int = Field(default=0, ge=0)
 
 
 class SensorHeartbeatResponse(BaseModel):
     desired_device: str | None
     settings: dict[str, Any] | None
+    active_actions: list[dict[str, Any]] = Field(default_factory=list)
+    reset_nonce: int = 0
 
 
 class AssignDeviceRequest(BaseModel):
@@ -75,3 +80,7 @@ class SimulatorPackRequest(BaseModel):
 
 class SimulatorPreflightRequest(BaseModel):
     marker: str = Field(min_length=4, max_length=64)
+
+
+class AdaptationConfigRequest(BaseModel):
+    demo_mode: bool

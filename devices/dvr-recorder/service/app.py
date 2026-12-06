@@ -28,6 +28,7 @@ for _cand in (DEVICE_DIR, DEVICE_DIR.parent):
         sys.path.insert(0, str(_cand))
         break
 
+from _shared.action_policy import ActionPolicyStore  # noqa: E402
 from _shared.cowrie_bridge import (  # noqa: E402
     DEFAULT_RUNTIME_DIR,
     start_cowrie_process,
@@ -126,6 +127,7 @@ class DvrRecorderDevice:
         rtsp_port_override: int | None = None,
         settings_path: Path | None = None,
         cowrie_runtime_dir: Path = DEFAULT_RUNTIME_DIR,
+        action_policy: ActionPolicyStore | None = None,
     ) -> None:
         self.settings_path = settings_path
         self._settings_mtime = -1.0
@@ -152,6 +154,7 @@ class DvrRecorderDevice:
         )
         self._boot_monotonic = time.monotonic()
         self._sessions: dict[str, tuple[str, float]] = {}
+        self.policy = action_policy or ActionPolicyStore()
         self._http_server: asyncio.AbstractServer | None = None
         self._rtsp_server: asyncio.AbstractServer | None = None
         self._cowrie_proc: subprocess.Popen[bytes] | None = None
@@ -268,6 +271,7 @@ class DvrRecorderDevice:
         self, src_ip: str, src_port: int, cid: str, method: str, raw_path: str, headers: dict[str, str], body: bytes
     ) -> bytes:
         s = self._refresh_settings()
+        self.policy.sync_reset(self.states, self._sessions.clear)
         state = self.states.get(src_ip, s, self._boot_monotonic)
         split = urllib.parse.urlsplit(raw_path)
         path = split.path or "/"
@@ -280,6 +284,13 @@ class DvrRecorderDevice:
             return self._error_page(503, "Service Unavailable", "Recorder is restarting.", [f"Retry-After: {wait_left}"])
 
         authed = self._valid_session(headers.get("cookie", ""), src_ip)
+        blocked = self.policy.check_http_policy(
+            src_ip, method, path, authed=authed,
+            emit_fn=lambda ev, out, **ex: self._emit_http(src_ip, src_port, cid, ev, out, method, raw_path, ua, **ex),
+            error_fn=self._error_page,
+        )
+        if blocked is not None:
+            return blocked
         if method == "GET" and path in ("/", "/login"):
             self._emit_http(src_ip, src_port, cid, "http_request", "success", method, raw_path, ua)
             return http_response(200, "OK", self._render("status.html" if (authed and path == "/") else "login.html", state))
@@ -403,6 +414,7 @@ class DvrRecorderDevice:
             req = await read_http_request(reader, self.max_header_bytes, self.max_body_bytes, self.timeout_s)
             if req is None:
                 return
+            await self.policy.maybe_tarpit(src_ip)
             writer.write(self._dispatch_http(src_ip, src_port, cid, *req))
             await writer.drain()
         except Exception:
@@ -441,7 +453,9 @@ class DvrRecorderDevice:
                 raw_msg, _, rest = bytes(buf).partition(b"\r\n\r\n")
                 buf = bytearray(rest)
                 s = self._refresh_settings()
+                self.policy.sync_reset(self.states, self._sessions.clear)
                 state = self.states.get(src_ip, s, self._boot_monotonic)
+                act = await self.policy.maybe_tarpit(src_ip)
                 server_hdr = f"{s.get('model', 'HV-1608N')}-RTSP/1.0"
                 lines = raw_msg.decode("latin-1", errors="replace").split("\r\n")
                 parts = lines[0].split(" ")
@@ -451,7 +465,7 @@ class DvrRecorderDevice:
                 cseq = sanitize_text(headers.get("cseq", "1"), 16) or "1"
                 ua = headers.get("user-agent")
 
-                if time.monotonic() < state.reboot_until:
+                if time.monotonic() < state.reboot_until or act == "quarantine":
                     writer.write(("\r\n".join(["RTSP/1.0 503 Service Unavailable", f"CSeq: {cseq}", f"Server: {server_hdr}", "Connection: close"]) + "\r\n\r\n").encode("ascii"))
                     await writer.drain()
                     return
@@ -468,8 +482,8 @@ class DvrRecorderDevice:
                     eu, ep = self._effective_credentials(state)
                     if parsed is not None:
                         u, p = parsed
-                        ok = hmac.compare_digest(u, eu) and hmac.compare_digest(p, ep)
-                        self.logger.emit(src_ip=src_ip, src_port=src_port, dst_port=self.rtsp_port, transport="tcp", protocol="rtsp", connection_id=cid, event_type="auth_attempt", outcome="success" if ok else "failure", username=u, password=p, method=verb, path=uri, user_agent=ua)
+                        ok = (act != "deny_auth") and hmac.compare_digest(u, eu) and hmac.compare_digest(p, ep)
+                        self.logger.emit(src_ip=src_ip, src_port=src_port, dst_port=self.rtsp_port, transport="tcp", protocol="rtsp", connection_id=cid, event_type="auth_attempt", outcome="success" if ok else "failure", username=u, password=p, method=verb, path=uri, user_agent=ua, details="policy=deny_auth" if act == "deny_auth" else None)
                     else:
                         ok = False
                         self.logger.emit(src_ip=src_ip, src_port=src_port, dst_port=self.rtsp_port, transport="tcp", protocol="rtsp", connection_id=cid, event_type="read", outcome="failure", method=verb, path=uri, user_agent=ua)

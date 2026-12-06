@@ -5,6 +5,13 @@ model: KV-240HD
 firmware: 2.4.1-r19
 serial: KV240-88412
 hostname: kv240-cam
+area: it
+supported_actions:
+  - observe
+  - tarpit
+  - deny_auth
+  - read_only
+  - quarantine
 requirements:
   arches:
     - amd64

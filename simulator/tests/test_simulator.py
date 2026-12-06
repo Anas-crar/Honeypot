@@ -93,3 +93,58 @@ def test_benign_scenario_runs_against_local_http_server(tmp_path: Path, capsys: 
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_demo_reports_timeout_honestly_and_compares_before_after(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pack = {
+        "central_lab_ip": "127.0.0.1",
+        "token": "sim-tok",
+        "targets": [{"sensor_id": "pi", "device_id": "ip-camera", "lab_ip": "127.0.0.1", "running": True}],
+    }
+    lab_file = tmp_path / "lab.json"
+    lab_file.write_text(json.dumps(pack), encoding="utf-8")
+
+    # 1. Timeout / no confirmed adaptation -> fails cleanly without faking changes.
+    import scenarios as sc
+
+    monkeypatch.setattr(sc, "_https_central_request", lambda *_a, **_kw: {"decisions": []})
+    monkeypatch.setitem(sc.SCENARIO_RUNNERS, "benign", lambda *_a: [{"step": "GET /", "ok": True, "detail": "HTTP 200"}])
+    rc_fail = trapsig_sim.main(["--lab", str(lab_file), "demo", "benign", "--wait", "0.2"])
+    assert rc_fail == 1
+
+    # 2. Confirmed adaptation changes second run -> prints comparison table and exits 0.
+    calls = {"n": 0}
+
+    def fake_api(*_a: object, **_kw: object) -> dict[str, object]:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return {"decisions": []}
+        return {
+            "decisions": [
+                {
+                    "decision_id": "dec-new-1",
+                    "context": "manipulation|it",
+                    "chosen_action": "read_only",
+                    "demo_mode": True,
+                    "confirmed_sensors": {"pi": "2026-12-07T03:00:00Z"},
+                }
+            ]
+        }
+
+    run_idx = {"n": 0}
+
+    def fake_runner(*_a: object) -> list[dict[str, object]]:
+        run_idx["n"] += 1
+        if run_idx["n"] == 1:
+            return [{"step": "POST /settings", "ok": True, "detail": "HTTP 200"}]
+        return [{"step": "POST /settings", "ok": False, "detail": "HTTP 403"}]
+
+    monkeypatch.setattr(sc, "_https_central_request", fake_api)
+    monkeypatch.setitem(sc.SCENARIO_RUNNERS, "benign", fake_runner)
+    rc_ok = trapsig_sim.main(["--lab", str(lab_file), "demo", "benign", "--wait", "2"])
+    assert rc_ok == 0
+    out = capsys.readouterr().out
+    assert "BEFORE vs AFTER COMPARISON" in out
+    assert "Changed step(s): 1/1" in out

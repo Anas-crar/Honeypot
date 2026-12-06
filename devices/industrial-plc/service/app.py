@@ -23,6 +23,7 @@ for _cand in (DEVICE_DIR, DEVICE_DIR.parent):
         sys.path.insert(0, str(_cand))
         break
 
+from _shared.action_policy import ActionPolicyStore  # noqa: E402
 from _shared.device_base import (  # noqa: E402
     BaseAttackerState,
     ConnectionLimiter,
@@ -82,6 +83,7 @@ class IndustrialPlcDevice:
         modbus_port_override: int | None = None,
         ftp_port_override: int | None = None,
         settings_path: Path | None = None,
+        action_policy: ActionPolicyStore | None = None,
     ) -> None:
         self.settings_path = settings_path
         self._settings_mtime = -1.0
@@ -107,6 +109,7 @@ class IndustrialPlcDevice:
         )
         self._boot_monotonic = time.monotonic()
         self._sessions: dict[str, tuple[str, float]] = {}
+        self.policy = action_policy or ActionPolicyStore()
         self._http_srv: asyncio.AbstractServer | None = None
         self._modbus_srv: asyncio.AbstractServer | None = None
         self._ftp_srv: asyncio.AbstractServer | None = None
@@ -217,6 +220,14 @@ class IndustrialPlcDevice:
             return self._error_page(503, "Service Unavailable", "PLC CPU restarting.", [f"Retry-After: {wait_left}"])
 
         authed = self._valid_session(headers.get("cookie", ""), src_ip)
+        self.policy.sync_reset(self.states, self._sessions.clear)
+        blocked = self.policy.check_http_policy(
+            src_ip, method, path, authed=authed,
+            emit_fn=lambda ev, out, **ex: self._emit_http(src_ip, src_port, cid, ev, out, method, raw_path, ua, **ex),
+            error_fn=self._error_page,
+        )
+        if blocked is not None:
+            return blocked
         if method == "GET" and path in ("/", "/login"):
             self._emit_http(src_ip, src_port, cid, "http_request", "success", method, raw_path, ua)
             return http_response(200, "OK", self._render("status.html" if (authed and path == "/") else "login.html", state))
@@ -301,6 +312,7 @@ class IndustrialPlcDevice:
             req = await read_http_request(reader, self.max_header_bytes, self.max_body_bytes, self.timeout_s)
             if req is None:
                 return
+            await self.policy.maybe_tarpit(src_ip)
             writer.write(self._dispatch_http(src_ip, src_port, cid, *req))
             await writer.drain()
         except Exception:
@@ -323,12 +335,19 @@ class IndustrialPlcDevice:
 
     def _process_modbus_adu(self, src_ip: str, src_port: int, cid: str, tx: int, uid: int, pdu: bytes) -> bytes:
         s = self._refresh_settings()
+        self.policy.sync_reset(self.states, self._sessions.clear)
         state = self.states.get(src_ip, s, self._boot_monotonic)
         if not pdu:
             return self._modbus_exception(tx, uid, 0, 1)
         fc = pdu[0]
-        if time.monotonic() < state.reboot_until:
+        act = self.policy.current_action(src_ip)
+        if time.monotonic() < state.reboot_until or act == "quarantine":
+            if act == "quarantine":
+                self.logger.emit(src_ip=src_ip, src_port=src_port, dst_port=self.modbus_port, transport="tcp", protocol="modbus", connection_id=cid, event_type="read", outcome="failure", command=f"fc{fc}", details="policy=quarantine")
             return self._modbus_exception(tx, uid, fc, 6)  # Server Device Busy
+        if act == "read_only" and fc in (5, 6, 15, 16):
+            self.logger.emit(src_ip=src_ip, src_port=src_port, dst_port=self.modbus_port, transport="tcp", protocol="modbus", connection_id=cid, event_type="write", outcome="failure", command=f"fc{fc}", details="policy=read_only")
+            return self._modbus_exception(tx, uid, fc, 4)  # Write rejected under read_only
 
         def wrap(resp_pdu: bytes) -> bytes:
             return struct.pack(">HHHB", tx, 0, len(resp_pdu) + 1, uid) + resp_pdu
@@ -416,6 +435,7 @@ class IndustrialPlcDevice:
                 if proto != 0 or length < 2 or length > 260:
                     return
                 pdu = await asyncio.wait_for(reader.readexactly(length - 1), timeout=self.timeout_s)
+                await self.policy.maybe_tarpit(src_ip)
                 writer.write(self._process_modbus_adu(src_ip, src_port, cid, tx, uid, pdu))
                 await writer.drain()
         except Exception:
@@ -454,18 +474,25 @@ class IndustrialPlcDevice:
                 verb, _, arg = text.partition(" ")
                 cmd = verb.upper()
                 s = self._refresh_settings()
+                self.policy.sync_reset(self.states, self._sessions.clear)
                 state = self.states.get(src_ip, s, self._boot_monotonic)
+                act = await self.policy.maybe_tarpit(src_ip)
 
+                if act == "quarantine":
+                    self.logger.emit(src_ip=src_ip, src_port=src_port, dst_port=self.ftp_port, transport="tcp", protocol="ftp", connection_id=cid, event_type="command", outcome="failure", command=text, details="policy=quarantine")
+                    writer.write(b"421 Service temporarily restricted.\r\n")
+                    await writer.drain()
+                    break
                 if cmd == "USER":
                     pending_user = arg.strip()
                     reply = "331 Password required.\r\n"
                 elif cmd == "PASS":
                     pwd = arg.strip()
                     eu, ep = self._effective_credentials(state)
-                    ok = hmac.compare_digest(pending_user, eu) and hmac.compare_digest(pwd, ep)
-                    self.logger.emit(src_ip=src_ip, src_port=src_port, dst_port=self.ftp_port, transport="tcp", protocol="ftp", connection_id=cid, event_type="auth_attempt", outcome="success" if ok else "failure", username=pending_user, password=pwd)
+                    ok = (act != "deny_auth") and hmac.compare_digest(pending_user, eu) and hmac.compare_digest(pwd, ep)
+                    self.logger.emit(src_ip=src_ip, src_port=src_port, dst_port=self.ftp_port, transport="tcp", protocol="ftp", connection_id=cid, event_type="auth_attempt", outcome="success" if ok else "failure", username=pending_user, password=pwd, details="policy=deny_auth" if act == "deny_auth" else None)
                     authed = ok
-                    reply = "230 Operator logged in.\r\n" if ok else "530 Login incorrect.\r\n"
+                    reply = "230 Operator logged in.\r\n" if ok else ("530 Account locked.\r\n" if act == "deny_auth" else "530 Login incorrect.\r\n")
                 elif cmd == "SYST":
                     reply = "215 UNIX Type: L8\r\n"
                 elif cmd == "FEAT":
@@ -482,6 +509,9 @@ class IndustrialPlcDevice:
                 elif cmd in ("CWD", "TYPE", "NOOP"):
                     self.logger.emit(src_ip=src_ip, src_port=src_port, dst_port=self.ftp_port, transport="tcp", protocol="ftp", connection_id=cid, event_type="command", outcome="success", command=text)
                     reply = "200 Command okay.\r\n"
+                elif cmd == "STOR" and act == "read_only":
+                    self.logger.emit(src_ip=src_ip, src_port=src_port, dst_port=self.ftp_port, transport="tcp", protocol="ftp", connection_id=cid, event_type="upload_attempt", outcome="failure", command=text, path=arg.strip() or None, details="policy=read_only")
+                    reply = "550 Media is write-protected.\r\n"
                 elif cmd in ("STOR", "RETR", "LIST", "NLST"):
                     ev_t = "upload_attempt" if cmd == "STOR" else "read"
                     self.logger.emit(src_ip=src_ip, src_port=src_port, dst_port=self.ftp_port, transport="tcp", protocol="ftp", connection_id=cid, event_type=ev_t, outcome="failure", command=text, path=arg.strip() or None)

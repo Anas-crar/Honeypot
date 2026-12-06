@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { EngineStatusMap } from "@/lib/types";
 
@@ -17,6 +18,8 @@ export default function SettingsPage() {
   const [engines, setEngines] = useState<EngineStatusMap | null>(null);
   const [ruleCount, setRuleCount] = useState<number>(0);
   const [quietSeconds, setQuietSeconds] = useState<number>(60);
+  const [demoMode, setDemoMode] = useState<boolean>(false);
+  const [outcomeWindow, setOutcomeWindow] = useState<number>(300);
   const [pack, setPack] = useState<SimulatorPack | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -24,9 +27,10 @@ export default function SettingsPage() {
 
   async function loadAll() {
     try {
-      const [hRes, dRes] = await Promise.all([
+      const [hRes, dRes, aRes] = await Promise.all([
         fetch("/health", { cache: "no-store" }),
         fetch("/api/detection/status", { cache: "no-store" }),
+        fetch("/api/adaptation", { cache: "no-store" }),
       ]);
       if (hRes.ok) setHealth(await hRes.json());
       if (dRes.ok) {
@@ -36,6 +40,11 @@ export default function SettingsPage() {
         if (d.config?.session_quiet_seconds) {
           setQuietSeconds(d.config.session_quiet_seconds);
         }
+      }
+      if (aRes.ok) {
+        const a = await aRes.json();
+        setDemoMode(Boolean(a.demo_mode));
+        setOutcomeWindow(Number(a.outcome_window_seconds || 300));
       }
     } catch {
       setError("Failed to contact Central API.");
@@ -195,6 +204,38 @@ export default function SettingsPage() {
             />
             <button type="button" onClick={saveConfig}>Save Quiet Period</button>
           </div>
+        </div>
+      </div>
+
+      <div className="card">
+        <header>
+          <h3>Adaptive Defence Mode &amp; Reset</h3>
+          <Link href="/adaptive-defence">Open Adaptive Defence</Link>
+        </header>
+        <div className="card-body" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <div>
+            <span className={`badge ${demoMode ? "warn" : "ok"}`} style={{ marginRight: 8 }}>
+              {demoMode ? `DEMO MODE ON (${outcomeWindow}s window)` : `NORMAL MODE (${outcomeWindow}s window)`}
+            </span>
+            <span className="muted">Demo Mode disables exploration and shortens evaluation to 60 s.</span>
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              const r = await fetch("/api/adaptation/config", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ demo_mode: !demoMode }),
+              });
+              if (r.ok) {
+                const u = await r.json();
+                setDemoMode(Boolean(u.demo_mode));
+                setOutcomeWindow(Number(u.outcome_window_seconds || 300));
+              }
+            }}
+          >
+            {demoMode ? "Disable Demo Mode" : "Enable Demo Mode"}
+          </button>
         </div>
       </div>
 

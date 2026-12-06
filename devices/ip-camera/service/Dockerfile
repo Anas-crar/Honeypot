@@ -5,6 +5,7 @@ COPY service/requirements.txt /app/service/requirements.txt
 RUN pip install --no-cache-dir -r /app/service/requirements.txt && \
     useradd -m -u 1000 cam
 
+COPY _shared/ /app/_shared/
 COPY device.yaml /app/device.yaml
 COPY service/ /app/service/
 COPY web/ /app/web/

@@ -15,6 +15,7 @@ from fastapi.responses import StreamingResponse
 from certs import ensure_ca_and_server_cert
 from detection import engine_status_summary
 from models import (
+    AdaptationConfigRequest,
     AssignDeviceRequest,
     ConfigUpdateRequest,
     JoinCodeCreateRequest,
@@ -72,6 +73,7 @@ def create_admin_app(store: BaseStore | None = None, certs_dir: Path | None = No
             while True:
                 try:
                     await asyncio.to_thread(active_store.evaluate_detections)
+                    await asyncio.to_thread(active_store.evaluate_adaptations)
                 except Exception:
                     pass
                 await asyncio.sleep(3)
@@ -263,6 +265,19 @@ def create_admin_app(store: BaseStore | None = None, certs_dir: Path | None = No
     @app.post("/api/data/clear")
     def clear_data() -> dict[str, Any]:
         return active_store.clear_telemetry_data()
+
+    @app.get("/api/adaptation")
+    def get_adaptation() -> dict[str, Any]:
+        active_store.evaluate_adaptations()
+        return active_store.get_adaptation_overview()
+
+    @app.post("/api/adaptation/config")
+    def update_adaptation_config(body: AdaptationConfigRequest) -> dict[str, Any]:
+        return active_store.set_demo_mode(body.demo_mode)
+
+    @app.post("/api/adaptation/reset")
+    def reset_adaptation() -> dict[str, Any]:
+        return active_store.reset_adaptation_scores()
 
     @app.post("/api/simulator/pack")
     def generate_simulator_pack(body: SimulatorPackRequest | None = None) -> dict[str, Any]:

@@ -207,6 +207,9 @@ class TTLStateStore(Generic[TState]):
         self._states[src_ip] = st
         return st
 
+    def clear(self) -> None:
+        self._states.clear()
+
 
 async def read_http_request(
     reader: asyncio.StreamReader,
