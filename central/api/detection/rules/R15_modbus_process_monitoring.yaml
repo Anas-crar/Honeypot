@@ -1,0 +1,13 @@
+id: R15_modbus_process_monitoring
+name: ICS Modbus Process State Read
+description: Source repeatedly polled Modbus coils or registers on an industrial controller.
+severity: medium
+stage: recon
+mitre_id: T0801
+mitre_name: Monitor Process State
+mitre_tactic: Collection
+match:
+  filter:
+    protocol: modbus
+    event_type: read
+  min_events: 2

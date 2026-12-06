@@ -13,8 +13,16 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from certs import ensure_ca_and_server_cert
-from models import AssignDeviceRequest, JoinCodeCreateRequest, JoinCodeResponse, SensorSettingsRequest
-from store import BaseStore, DEMO_SET, ElasticsearchStore, check_device_compatibility
+from detection import engine_status_summary
+from models import (
+    AssignDeviceRequest,
+    ConfigUpdateRequest,
+    JoinCodeCreateRequest,
+    JoinCodeResponse,
+    SensorSettingsRequest,
+    SimulatorPackRequest,
+)
+from store import BaseStore, DEMO_SET, ElasticsearchStore, check_device_compatibility, utc_iso
 
 CERTS_DIR = Path(os.environ.get("TRAPSIG_CERTS_DIR", "/data/certs"))
 LAB_IP_FILE = Path(os.environ.get("TRAPSIG_LAB_IP_FILE", "/data/central_lab_ip"))
@@ -59,7 +67,24 @@ def create_admin_app(store: BaseStore | None = None, certs_dir: Path | None = No
     async def lifespan(_app: FastAPI):
         ensure_ca_and_server_cert(active_certs, [read_central_lab_ip()])
         active_store.ensure_ready()
-        yield
+
+        async def _detector_loop() -> None:
+            while True:
+                try:
+                    await asyncio.to_thread(active_store.evaluate_detections)
+                except Exception:
+                    pass
+                await asyncio.sleep(3)
+
+        task = asyncio.create_task(_detector_loop())
+        try:
+            yield
+        finally:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
     app = FastAPI(title="TRAPSIG Admin API", version="1.0.0", lifespan=lifespan)
 
@@ -177,6 +202,82 @@ def create_admin_app(store: BaseStore | None = None, certs_dir: Path | None = No
             "desired_device": updated.get("desired_device"),
             "overrides": updated.get("overrides", {}),
             "effective_settings": active_store.effective_settings(updated),
+        }
+
+    @app.get("/api/sessions")
+    def list_sessions() -> dict[str, Any]:
+        sessions = active_store.list_sessions()
+        return {
+            "sessions": sessions,
+            "engines": engine_status_summary(),
+            "rule_count": len(active_store.get_rules()),
+        }
+
+    @app.get("/api/sessions/{session_id}")
+    def get_session(session_id: str) -> dict[str, Any]:
+        detail = active_store.get_session_detail(session_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="Session not found")
+        detail["engines"] = engine_status_summary()
+        return detail
+
+    @app.get("/api/detections")
+    def list_detections(limit: int = Query(default=100, ge=1, le=500)) -> dict[str, Any]:
+        _, detections = active_store.evaluate_detections()
+        return {
+            "detections": detections[:limit],
+            "total": len(detections),
+            "engines": engine_status_summary(),
+            "rule_count": len(active_store.get_rules()),
+        }
+
+    @app.get("/api/detection/status")
+    def detection_status() -> dict[str, Any]:
+        rules = active_store.get_rules()
+        return {
+            "engines": engine_status_summary(),
+            "rule_count": len(rules),
+            "rules": [
+                {
+                    "id": r.id,
+                    "name": r.name,
+                    "description": r.description,
+                    "severity": r.severity,
+                    "stage": r.stage,
+                    "mitre_id": r.mitre_id,
+                    "mitre_name": r.mitre_name,
+                }
+                for r in rules
+            ],
+            "config": active_store.get_config(),
+        }
+
+    @app.get("/api/config")
+    def get_config() -> dict[str, Any]:
+        return active_store.get_config()
+
+    @app.post("/api/config")
+    def update_config(body: ConfigUpdateRequest) -> dict[str, Any]:
+        return active_store.update_config(body.model_dump())
+
+    @app.post("/api/data/clear")
+    def clear_data() -> dict[str, Any]:
+        return active_store.clear_telemetry_data()
+
+    @app.post("/api/simulator/pack")
+    def generate_simulator_pack(body: SimulatorPackRequest | None = None) -> dict[str, Any]:
+        lab_ip = read_central_lab_ip(body.central_lab_ip if body else None)
+        cert_info = ensure_ca_and_server_cert(active_certs, [lab_ip])
+        token = active_store.create_simulator_token()
+        return {
+            "schema_version": "1.0",
+            "central_lab_ip": lab_ip,
+            "sensor_api_port": 8443,
+            "central_url": f"https://{lab_ip}:8443",
+            "tls_fingerprint": cert_info["srv_fingerprint"],
+            "token": token,
+            "generated_at": utc_iso(),
+            "targets": active_store.build_simulator_targets(),
         }
 
     return app

@@ -1,0 +1,24 @@
+id: R03_sensitive_web_probing
+name: Sensitive Web Path Enumeration
+description: Repeated HTTP probes against administrative, camera, or diagnostic endpoints.
+severity: medium
+stage: recon
+mitre_id: T1595
+mitre_name: Active Scanning
+mitre_tactic: Reconnaissance
+match:
+  filter:
+    protocol: http
+    path_contains:
+      - /admin
+      - /config
+      - /cgi-bin
+      - /system
+      - /onvif
+      - /api/
+      - /.env
+      - /backup
+      - /reboot
+      - /firmware
+  min_events: 3
+  min_distinct_paths: 3

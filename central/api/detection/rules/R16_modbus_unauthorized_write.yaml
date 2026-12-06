@@ -1,0 +1,13 @@
+id: R16_modbus_unauthorized_write
+name: ICS Modbus Control Write
+description: Source issued a Modbus write command to alter coils or registers.
+severity: critical
+stage: manipulation
+mitre_id: T0855
+mitre_name: Unauthorized Command Message
+mitre_tactic: Impair Process Control
+match:
+  filter:
+    protocol: modbus
+    event_type: write
+  min_events: 1

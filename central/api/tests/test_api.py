@@ -167,3 +167,102 @@ def test_join_heartbeat_auth_and_one_time_code(tmp_path: Path) -> None:
     incompat = admin.post("/api/sensors/vm-b/assign", json={"device_id": "dvr-recorder", "overrides": {}})
     assert incompat.status_code == 400
     assert "512 MB" in incompat.json()["detail"]
+
+
+def test_stage4_sessions_detections_simulator_api_and_clear(tmp_path: Path) -> None:
+    store = InMemoryStore(devices_dir=REPO_ROOT / "devices")
+    certs_dir = tmp_path / "certs"
+    ensure_ca_and_server_cert(certs_dir, ["10.113.137.47"])
+
+    with (
+        TestClient(create_admin_app(store=store, certs_dir=certs_dir)) as admin,
+        TestClient(create_sensor_app(store=store, certs_dir=certs_dir)) as sensor,
+    ):
+        c = admin.post("/api/join-codes", json={"sensor_id": "pi", "central_lab_ip": "10.113.137.47"}).json()["code"]
+        tok = sensor.post("/api/sensors/join", json={"code": c, "arch": "arm64", "lab_ip": "10.113.137.120"}).json()["token"]
+        sensor.post(
+            "/api/sensors/heartbeat",
+            headers={"Authorization": f"Bearer {tok}"},
+            json={
+                "sensor_id": "pi",
+                "lab_ip": "10.113.137.120",
+                "arch": "arm64",
+                "memory_total_mb": 3795,
+                "memory_used_mb": 350,
+                "running_device": "ip-camera",
+                "device_status": "running",
+            },
+        )
+
+        # Simulator API rejects unauthenticated or bogus bearer tokens.
+        assert sensor.get("/api/simulator/targets").status_code == 401
+        assert sensor.post("/api/simulator/preflight", json={"marker": "preflight-1"}).status_code == 401
+        assert sensor.get("/api/simulator/targets", headers={"Authorization": "Bearer wrong"}).status_code == 401
+
+        # Export simulator pack with token & targets.
+        pack = admin.post("/api/simulator/pack", json={"central_lab_ip": "10.113.137.47"}).json()
+        sim_headers = {"Authorization": f"Bearer {pack['token']}"}
+        targets = sensor.get("/api/simulator/targets", headers=sim_headers).json()["targets"]
+        assert len(targets) == 1
+        assert targets[0]["device_id"] == "ip-camera"
+
+        # Inject a preflight probe + attack events and confirm detections & preflight pass.
+        store.ingest_event_batch(
+            "pi",
+            [
+                {
+                    "schema_version": "1.0",
+                    "event_id": "ev-pf-1",
+                    "event_time": "2026-12-06T12:00:00Z",
+                    "sensor_id": "pi",
+                    "device_id": "ip-camera",
+                    "src_ip": "10.113.137.55",
+                    "dst_port": 80,
+                    "protocol": "http",
+                    "event_type": "http_request",
+                    "outcome": "success",
+                    "path": "/?preflight=trapsig-pf-abc1",
+                    "user_agent": "trapsig-preflight/trapsig-pf-abc1",
+                },
+                {
+                    "schema_version": "1.0",
+                    "event_id": "ev-upload-1",
+                    "event_time": "2026-12-06T12:00:05Z",
+                    "sensor_id": "pi",
+                    "device_id": "ip-camera",
+                    "src_ip": "10.113.137.55",
+                    "dst_port": 80,
+                    "protocol": "http",
+                    "event_type": "upload_attempt",
+                    "outcome": "success",
+                    "path": "/system/upload",
+                },
+            ],
+        )
+
+        pf = sensor.post("/api/simulator/preflight", headers=sim_headers, json={"marker": "trapsig-pf-abc1"}).json()
+        assert pf["ok"] is True
+        assert pf["confirmed_devices"] == ["ip-camera"]
+
+        sessions = admin.get("/api/sessions").json()["sessions"]
+        assert len(sessions) == 1
+        sess_id = sessions[0]["session_id"]
+        assert sessions[0]["highest_severity"] == "critical"
+
+        detail = admin.get(f"/api/sessions/{sess_id}").json()
+        assert len(detail["events"]) == 2
+        assert any(d["rule_id"] == "R10_firmware_or_file_upload" for d in detail["detections"])
+
+        dets = admin.get("/api/detections").json()
+        assert dets["total"] >= 1
+        assert dets["engines"]["ml"]["status"] == "not_ready"
+
+        # Update session quiet period and verify persistence.
+        cfg = admin.post("/api/config", json={"session_quiet_seconds": 90}).json()
+        assert cfg["session_quiet_seconds"] == 90
+
+        # Clear telemetry preserves joined sensors while emptying events and detections.
+        cleared = admin.post("/api/data/clear").json()
+        assert cleared["cleared_events"] == 2
+        assert admin.get("/api/detections").json()["total"] == 0
+        assert len(admin.get("/api/sensors").json()["sensors"]) == 1

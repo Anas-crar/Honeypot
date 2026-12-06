@@ -12,14 +12,28 @@ from typing import Any
 import yaml
 from elasticsearch import Elasticsearch
 
+from detection import DetectionRule, evaluate_all_sessions, load_rules
+
 _DEFAULT_DEV_DIR = Path("/opt/trapsig/devices")
 if not _DEFAULT_DEV_DIR.exists() and len(Path(__file__).resolve().parents) > 2:
     _DEFAULT_DEV_DIR = Path(__file__).resolve().parents[2] / "devices"
 DEVICES_DIR = Path(os.environ.get("TRAPSIG_DEVICES_DIR", str(_DEFAULT_DEV_DIR)))
 EVENTS_INDEX_PATTERN = "trapsig-events-*"
+DEAD_LETTER_PREFIX = "trapsig-dead-letter"
+DETECTIONS_INDEX_PREFIX = "trapsig-detections"
+DETECTIONS_INDEX_PATTERN = "trapsig-detections-*"
 SENSORS_INDEX = "trapsig-sensors"
 JOIN_CODES_INDEX = "trapsig-join-codes"
+SIMULATOR_TOKENS_INDEX = "trapsig-sim-tokens"
+CONFIG_INDEX = "trapsig-config"
 SYSTEM_INDEX_PREFIX = "trapsig-system"
+
+VALID_EVENT_TYPES = frozenset({
+    "connect", "disconnect", "auth_attempt", "command", "http_request",
+    "read", "write", "upload_attempt", "download_attempt", "setting_change", "reboot", "error",
+})
+REQUIRED_EVENT_FIELDS = ("schema_version", "event_id", "event_time", "sensor_id", "device_id", "event_type")
+FILEBEAT_NOISE_FIELDS = ("agent", "ecs", "host", "input", "log", "@version")
 
 
 def utc_now() -> datetime:
@@ -146,6 +160,23 @@ class BaseStore:
     def record_system_event(self, kind: str, sensor_id: str, message: str, details: dict[str, Any] | None = None) -> None:
         raise NotImplementedError
 
+    def ingest_event_batch(self, sensor_id: str, docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    @staticmethod
+    def prepare_event_doc(sensor_id: str, raw: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+        cleaned = {k: v for k, v in raw.items() if k not in FILEBEAT_NOISE_FIELDS}
+        cleaned.setdefault("sensor_id", sensor_id)
+        invalid = (
+            bool(cleaned.get("error"))
+            or any(not cleaned.get(f) for f in REQUIRED_EVENT_FIELDS)
+            or cleaned.get("event_type") not in VALID_EVENT_TYPES
+        )
+        now_iso = utc_iso()
+        cleaned["received_time"] = now_iso
+        cleaned.setdefault("@timestamp", cleaned.get("event_time") or now_iso)
+        return (not invalid), cleaned
+
     def list_events(
         self,
         *,
@@ -171,6 +202,105 @@ class BaseStore:
             eff["device_mac"] = lab_mac
         return eff
 
+    def get_rules(self) -> list[DetectionRule]:
+        rules = getattr(self, "_rules", None)
+        if rules is None:
+            rules = load_rules()
+            self._rules = rules
+        return rules
+
+    def get_config(self) -> dict[str, Any]:
+        return {"session_quiet_seconds": 60}
+
+    def update_config(self, patch: dict[str, Any]) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def persist_detections(self, detections: list[dict[str, Any]]) -> None:
+        raise NotImplementedError
+
+    def list_detections(self, limit: int = 200) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    def create_simulator_token(self) -> str:
+        raise NotImplementedError
+
+    def authenticate_simulator_token(self, token: str) -> bool:
+        raise NotImplementedError
+
+    def clear_telemetry_data(self) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def evaluate_detections(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        events = self.list_events(limit=500)
+        quiet = int(self.get_config().get("session_quiet_seconds", 60))
+        sessions, detections = evaluate_all_sessions(events, self.get_rules(), quiet_seconds=quiet)
+        if detections:
+            self.persist_detections(detections)
+        return sessions, detections
+
+    def list_sessions(self) -> list[dict[str, Any]]:
+        sessions, _ = self.evaluate_detections()
+        return sessions
+
+    def get_session_detail(self, session_id: str) -> dict[str, Any] | None:
+        sessions, _ = self.evaluate_detections()
+        target = next((s for s in sessions if s["session_id"] == session_id), None)
+        if target is None:
+            return None
+        wanted_ids = set(target.get("event_ids") or [])
+        events = [
+            ev
+            for ev in self.list_events(limit=500, src_ip=str(target["src_ip"]))
+            if ev.get("event_id") in wanted_ids
+        ]
+        events.sort(key=lambda ev: str(ev.get("event_time", "")))
+        return {"session": target, "events": events, "detections": target.get("detections", [])}
+
+    def build_simulator_targets(self) -> list[dict[str, Any]]:
+        sensors = self.list_sensors()
+        devices_map = {d["id"]: d for d in self.list_devices()}
+        targets: list[dict[str, Any]] = []
+        for sensor in sensors:
+            dev_id = sensor.get("running_device") or sensor.get("desired_device")
+            if not dev_id:
+                continue
+            meta = devices_map.get(str(dev_id), {})
+            targets.append({
+                "sensor_id": sensor["sensor_id"],
+                "device_id": dev_id,
+                "lab_ip": sensor.get("lab_ip", ""),
+                "online": bool(sensor.get("online")),
+                "device_status": sensor.get("device_status", "unknown"),
+                "running": bool(sensor.get("running_device") == dev_id and sensor.get("device_status") == "running"),
+                "model": meta.get("model", ""),
+                "vendor": meta.get("vendor", ""),
+                "role": meta.get("role", ""),
+                "area": meta.get("area", ""),
+                "ports": meta.get("services", []),
+            })
+        return targets
+
+    def check_preflight_marker(self, marker: str) -> dict[str, Any]:
+        targets = [t for t in self.build_simulator_targets() if t.get("device_id") and t.get("lab_ip")]
+        expected = [str(t["device_id"]) for t in targets]
+        events = self.list_events(limit=300)
+        matched_events = [
+            ev
+            for ev in events
+            if marker in str(ev.get("path", "")) or marker in str(ev.get("user_agent", ""))
+        ]
+        confirmed_set = {str(ev.get("device_id")) for ev in matched_events if ev.get("device_id")}
+        confirmed = [d for d in expected if d in confirmed_set]
+        missing = [d for d in expected if d not in confirmed_set]
+        return {
+            "ok": bool(expected) and len(missing) == 0,
+            "marker": marker,
+            "expected_devices": expected,
+            "confirmed_devices": confirmed,
+            "missing_devices": missing,
+            "events_found": len(matched_events),
+        }
+
 
 class InMemoryStore(BaseStore):
     """Fast deterministic store for unit and API tests."""
@@ -180,6 +310,10 @@ class InMemoryStore(BaseStore):
         self.join_codes: dict[str, dict[str, Any]] = {}
         self.sensors: dict[str, dict[str, Any]] = {}
         self.events: list[dict[str, Any]] = []
+        self.dead_letters: list[dict[str, Any]] = []
+        self.detections: dict[str, dict[str, Any]] = {}
+        self.simulator_tokens: set[str] = set()
+        self.config: dict[str, Any] = {"session_quiet_seconds": 60}
         self.system_events: list[dict[str, Any]] = []
 
     def ensure_ready(self) -> None:
@@ -287,6 +421,22 @@ class InMemoryStore(BaseStore):
             "details": details or {},
         })
 
+    def ingest_event_batch(self, sensor_id: str, docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        seen_ids = {str(e.get("event_id")) for e in self.events if e.get("event_id")}
+        items: list[dict[str, Any]] = []
+        for raw in docs:
+            ok, doc = self.prepare_event_doc(sensor_id, raw)
+            if ok:
+                eid = str(doc["event_id"])
+                if eid not in seen_ids:
+                    self.events.append(doc)
+                    seen_ids.add(eid)
+                items.append({"index": {"_index": "trapsig-events-inmem", "_id": eid, "status": 201}})
+            else:
+                self.dead_letters.append(doc)
+                items.append({"index": {"_index": "trapsig-dead-letter-inmem", "status": 201}})
+        return items
+
     def list_events(
         self,
         *,
@@ -309,6 +459,46 @@ class InMemoryStore(BaseStore):
             if val:
                 rows = [r for r in rows if r.get(k) == val]
         return sorted(rows, key=lambda r: r.get("event_time", ""), reverse=True)[:limit]
+
+    def get_config(self) -> dict[str, Any]:
+        return dict(self.config)
+
+    def update_config(self, patch: dict[str, Any]) -> dict[str, Any]:
+        if "session_quiet_seconds" in patch:
+            self.config["session_quiet_seconds"] = max(10, min(3600, int(patch["session_quiet_seconds"])))
+        return dict(self.config)
+
+    def persist_detections(self, detections: list[dict[str, Any]]) -> None:
+        for det in detections:
+            self.detections[str(det["detection_id"])] = det
+
+    def list_detections(self, limit: int = 200) -> list[dict[str, Any]]:
+        rows = list(self.detections.values())
+        rows.sort(key=lambda d: str(d.get("detected_at", "")), reverse=True)
+        return rows[:limit]
+
+    def create_simulator_token(self) -> str:
+        token = secrets.token_urlsafe(32)
+        self.simulator_tokens.add(hash_token(token))
+        return token
+
+    def authenticate_simulator_token(self, token: str) -> bool:
+        digest = hash_token(token)
+        return any(secrets.compare_digest(saved, digest) for saved in self.simulator_tokens)
+
+    def clear_telemetry_data(self) -> dict[str, Any]:
+        cleared_events = len(self.events)
+        cleared_detections = len(self.detections)
+        cleared_dead = len(self.dead_letters)
+        self.events.clear()
+        self.detections.clear()
+        self.dead_letters.clear()
+        self.record_system_event("data_cleared", "central", "Cleared events, detections and dead letters")
+        return {
+            "cleared_events": cleared_events,
+            "cleared_detections": cleared_detections,
+            "cleared_dead_letters": cleared_dead,
+        }
 
 
 class ElasticsearchStore(BaseStore):
@@ -496,6 +686,22 @@ class ElasticsearchStore(BaseStore):
             },
         )
 
+    def ingest_event_batch(self, sensor_id: str, docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not docs:
+            return []
+        day = utc_now().strftime("%Y.%m.%d")
+        ops: list[dict[str, Any]] = []
+        for raw in docs:
+            ok, doc = self.prepare_event_doc(sensor_id, raw)
+            if ok:
+                ops.append({"index": {"_index": f"trapsig-events-{day}", "_id": str(doc["event_id"])}})
+                ops.append(doc)
+            else:
+                ops.append({"index": {"_index": f"{DEAD_LETTER_PREFIX}-{day}"}})
+                ops.append(doc)
+        resp = self.es.bulk(operations=ops)
+        return list(resp.get("items", []))
+
     def list_events(
         self,
         *,
@@ -527,3 +733,71 @@ class ElasticsearchStore(BaseStore):
             return [hit["_source"] for hit in resp["hits"]["hits"]]
         except Exception:
             return []
+
+    def get_config(self) -> dict[str, Any]:
+        try:
+            doc = self.es.get(index=CONFIG_INDEX, id="detection")["_source"]
+            return {"session_quiet_seconds": int(doc.get("session_quiet_seconds", 60))}
+        except Exception:
+            return {"session_quiet_seconds": 60}
+
+    def update_config(self, patch: dict[str, Any]) -> dict[str, Any]:
+        cfg = self.get_config()
+        if "session_quiet_seconds" in patch:
+            cfg["session_quiet_seconds"] = max(10, min(3600, int(patch["session_quiet_seconds"])))
+        self.es.index(index=CONFIG_INDEX, id="detection", document=cfg, refresh="wait_for")
+        return cfg
+
+    def persist_detections(self, detections: list[dict[str, Any]]) -> None:
+        if not detections:
+            return
+        day = utc_now().strftime("%Y.%m.%d")
+        ops: list[dict[str, Any]] = []
+        for det in detections:
+            ops.append({"index": {"_index": f"{DETECTIONS_INDEX_PREFIX}-{day}", "_id": str(det["detection_id"])}})
+            ops.append(det)
+        self.es.bulk(operations=ops, refresh="wait_for")
+
+    def list_detections(self, limit: int = 200) -> list[dict[str, Any]]:
+        try:
+            resp = self.es.search(
+                index=DETECTIONS_INDEX_PATTERN,
+                query={"match_all": {}},
+                size=min(limit, 500),
+                sort=[{"detected_at": {"order": "desc", "unmapped_type": "date"}}],
+            )
+            return [hit["_source"] for hit in resp["hits"]["hits"]]
+        except Exception:
+            return []
+
+    def create_simulator_token(self) -> str:
+        token = secrets.token_urlsafe(32)
+        digest = hash_token(token)
+        self.es.index(
+            index=SIMULATOR_TOKENS_INDEX,
+            id=digest,
+            document={"token_hash": digest, "created_at": utc_iso()},
+            refresh="wait_for",
+        )
+        return token
+
+    def authenticate_simulator_token(self, token: str) -> bool:
+        digest = hash_token(token)
+        try:
+            doc = self.es.get(index=SIMULATOR_TOKENS_INDEX, id=digest)["_source"]
+            return secrets.compare_digest(str(doc.get("token_hash", "")), digest)
+        except Exception:
+            return False
+
+    def clear_telemetry_data(self) -> dict[str, Any]:
+        for pattern in (EVENTS_INDEX_PATTERN, DETECTIONS_INDEX_PATTERN, f"{DEAD_LETTER_PREFIX}-*"):
+            try:
+                self.es.indices.delete(
+                    index=pattern,
+                    allow_no_indices=True,
+                    ignore_unavailable=True,
+                )
+            except Exception:
+                pass
+        self.record_system_event("data_cleared", "central", "Cleared events, detections and dead letters")
+        return {"status": "cleared"}

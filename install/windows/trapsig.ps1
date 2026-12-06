@@ -215,7 +215,12 @@ switch ($Action) {
     }
     "install" {
         Invoke-Doctor
-        Ensure-VmRunning $CentralVm 4096 2
+        $vms = & $VBox list vms
+        $running = & $VBox list runningvms
+        if (($vms -match [regex]::Escape("`"$CentralVm`"")) -and -not ($running -match [regex]::Escape("`"$CentralVm`""))) {
+            & $VBox modifyvm $CentralVm --memory 3072
+        }
+        Ensure-VmRunning $CentralVm 3072 2
         $sshIp = Wait-ForSsh $CentralVm $CentralHostOnlyIp
 
         Write-Host "Syncing TRAPSIG repository to ${SshUser}@${sshIp} ..."

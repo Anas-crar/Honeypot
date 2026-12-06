@@ -1,0 +1,16 @@
+id: R18_ftp_file_enumeration
+name: Industrial FTP File Enumeration
+description: Source listed or accessed firmware and PLC project files over FTP.
+severity: medium
+stage: recon
+mitre_id: T1083
+mitre_name: File and Directory Discovery
+mitre_tactic: Discovery
+match:
+  filter:
+    protocol: ftp
+    event_type:
+      - command
+      - read
+      - download_attempt
+  min_events: 1

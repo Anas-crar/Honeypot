@@ -2,29 +2,41 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import type { SensorInfo, TrapEvent } from "@/lib/types";
+import type { DetectionRecord, EngineStatusMap, SensorInfo, TrapEvent } from "@/lib/types";
 
 const SLOTS = ["pi", "vm-a", "vm-b", "vm-c"];
+
+function severityClass(sev: string): string {
+  if (sev === "critical" || sev === "high") return "danger";
+  if (sev === "medium") return "warn";
+  return "neutral";
+}
 
 export default function OverviewPage() {
   const [sensors, setSensors] = useState<SensorInfo[]>([]);
   const [events, setEvents] = useState<TrapEvent[]>([]);
+  const [detections, setDetections] = useState<DetectionRecord[]>([]);
+  const [detectionsTotal, setDetectionsTotal] = useState<number>(0);
+  const [engines, setEngines] = useState<EngineStatusMap | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
     async function load() {
       try {
-        const [sRes, eRes] = await Promise.all([
+        const [sRes, eRes, dRes] = await Promise.all([
           fetch("/api/sensors", { cache: "no-store" }),
           fetch("/api/events?limit=15", { cache: "no-store" }),
+          fetch("/api/detections?limit=10", { cache: "no-store" }),
         ]);
-        if (!sRes.ok || !eRes.ok) throw new Error("Central API returned an error");
-        const sJson = await sRes.json();
-        const eJson = await eRes.json();
+        if (!sRes.ok || !eRes.ok || !dRes.ok) throw new Error("Central API returned an error");
+        const [sJson, eJson, dJson] = await Promise.all([sRes.json(), eRes.json(), dRes.json()]);
         if (!active) return;
         setSensors(sJson.sensors || []);
         setEvents(eJson.events || []);
+        setDetections(dJson.detections || []);
+        setDetectionsTotal(typeof dJson.total === "number" ? dJson.total : (dJson.detections || []).length);
+        setEngines(dJson.engines || null);
         setError(null);
       } catch (err) {
         if (active) setError(err instanceof Error ? err.message : "Failed to reach Central API");
@@ -47,7 +59,7 @@ export default function OverviewPage() {
         <div>
           <p className="eyebrow">Operations &middot; Overview</p>
           <h2>System Overview</h2>
-          <p className="lede">Live sensor health, active devices, and recent telemetry.</p>
+          <p className="lede">Live sensor health, active devices, and recent detections.</p>
         </div>
         <Link href="/honeypots">
           <button type="button">Manage Sensors</button>
@@ -69,8 +81,8 @@ export default function OverviewPage() {
         </div>
         <div className="stat">
           <small>Detections</small>
-          <strong>0</strong>
-          <span>Added in Stage 4</span>
+          <strong>{detectionsTotal}</strong>
+          <span>{engines?.rules?.ready ? "YAML rules active (ML: not ready)" : "Rules engine checking"}</span>
         </div>
         <div className="stat">
           <small>Adaptations</small>
@@ -113,13 +125,59 @@ export default function OverviewPage() {
 
       <div className="card">
         <header>
+          <h3>Latest Detections</h3>
+          <Link href="/investigate">Open Investigate</Link>
+        </header>
+        <div className="card-body">
+          {detections.length === 0 ? (
+            <div className="empty-state">
+              No detections triggered yet. Run a simulator scenario or interact with an active honeypot, then inspect in{" "}
+              <Link href="/investigate">Investigate</Link>.
+            </div>
+          ) : (
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Source IP</th>
+                    <th>Severity</th>
+                    <th>Stage</th>
+                    <th>Rule</th>
+                    <th>MITRE</th>
+                    <th>Devices</th>
+                    <th>Engines</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {detections.map((det) => (
+                    <tr key={det.detection_id}>
+                      <td>{det.detected_at}</td>
+                      <td>{det.src_ip}</td>
+                      <td><span className={`badge ${severityClass(det.severity)}`}>{det.severity}</span></td>
+                      <td>{det.stage}</td>
+                      <td>{det.rule_name}</td>
+                      <td>{det.mitre_id}</td>
+                      <td>{det.devices.join(", ")}</td>
+                      <td>{det.engines.join(", ")}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="card">
+        <header>
           <h3>Latest Events</h3>
           <Link href="/live-feed">Open Live Feed</Link>
         </header>
         <div className="card-body">
           {events.length === 0 ? (
             <div className="empty-state">
-              No device events received yet. Join the Pi on <Link href="/honeypots">Honeypots</Link>, then visit its IP in a browser.
+              No device events received yet. Join sensors on <Link href="/honeypots">Honeypots</Link>, then run preflight or visit a device IP.
             </div>
           ) : (
             <div className="table-scroll">

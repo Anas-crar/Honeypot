@@ -117,6 +117,24 @@ def ensure_central_hosts_entry(cfg: dict[str, Any]) -> None:
     hosts_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
 
 
+def ensure_filebeat_direct_ingest(cfg: dict[str, Any]) -> None:
+    """Migrate legacy :5044 Filebeat configs to authenticated direct :8443 ingest."""
+    fb_path = Path("/etc/filebeat/filebeat.yml")
+    if not fb_path.exists():
+        return
+    content = fb_path.read_text(encoding="utf-8")
+    if ":5044" not in content and "__SENSOR_AUTH__" not in content:
+        return
+    url = cfg["central_url"].rstrip("/") + "/install/sensor/filebeat.yml"
+    ctx = ssl.create_default_context(cafile=cfg["ca_crt"])
+    with urllib.request.urlopen(urllib.request.Request(url), context=ctx, timeout=5) as resp:
+        tpl = resp.read().decode("utf-8")
+    rendered = tpl.replace("__SENSOR_AUTH__", f"{cfg['sensor_id']}:{cfg['token']}")
+    fb_path.write_text(rendered, encoding="utf-8")
+    fb_path.chmod(0o600)
+    run_cmd(["systemctl", "restart", "filebeat"], check=False)
+
+
 def ensure_isolation_network(cfg: dict[str, Any] | None = None) -> None:
     inspect = run_cmd(["docker", "network", "inspect", DOCKER_NET], check=False)
     if inspect.returncode != 0:
@@ -301,10 +319,14 @@ def main() -> int:
     signal.signal(signal.SIGINT, _stop)
 
     applied_digest = ""
+    fb_checked = False
     while not stop_flag:
         try:
             ensure_isolation_network(cfg)
             ensure_central_hosts_entry(cfg)
+            if not fb_checked:
+                ensure_filebeat_direct_ingest(cfg)
+                fb_checked = True
         except Exception as exc:
             print(f"Network/hosts setup warning: {exc}", file=sys.stderr)
         lab_ip = detect_lab_ip(iface)

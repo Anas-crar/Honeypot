@@ -1,0 +1,13 @@
+id: R20_redis_datastore_tampering
+name: Edge Datastore Modification
+description: Source added, overwrote, or deleted keys in the edge server Redis datastore.
+severity: high
+stage: manipulation
+mitre_id: T1565
+mitre_name: Data Manipulation
+mitre_tactic: Impact
+match:
+  filter:
+    protocol: redis
+    event_type: write
+  min_events: 1

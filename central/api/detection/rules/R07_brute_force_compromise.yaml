@@ -1,0 +1,18 @@
+id: R07_brute_force_compromise
+name: Login Success After Failures
+description: Session succeeded in logging in after at least 2 failed attempts.
+severity: critical
+stage: credentials
+mitre_id: T1110
+mitre_name: Brute Force
+mitre_tactic: Credential Access
+match:
+  filter:
+    event_type: auth_attempt
+    outcome: success
+  min_events: 1
+  also_requires:
+    - filter:
+        event_type: auth_attempt
+        outcome: failure
+      min_events: 2

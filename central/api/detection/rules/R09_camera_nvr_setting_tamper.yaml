@@ -1,0 +1,16 @@
+id: R09_camera_nvr_setting_tamper
+name: Camera or NVR Settings Tampering
+description: Attacker modified configuration settings on an IP camera or DVR over HTTP.
+severity: high
+stage: manipulation
+mitre_id: T1565
+mitre_name: Data Manipulation
+mitre_tactic: Impact
+match:
+  filter:
+    device_id:
+      - ip-camera
+      - dvr-recorder
+    protocol: http
+    event_type: write
+  min_events: 1

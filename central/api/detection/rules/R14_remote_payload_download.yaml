@@ -1,0 +1,12 @@
+id: R14_remote_payload_download
+name: Remote Payload Download Attempt
+description: Attacker attempted to fetch an external tool or payload to the device.
+severity: critical
+stage: intrusion
+mitre_id: T1105
+mitre_name: Ingress Tool Transfer
+mitre_tactic: Command and Control
+match:
+  filter:
+    event_type: download_attempt
+  min_events: 1

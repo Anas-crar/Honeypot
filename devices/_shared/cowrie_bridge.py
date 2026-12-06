@@ -240,6 +240,43 @@ def map_cowrie_event(
     return None
 
 
+def tail_cowrie_json_file(
+    json_path: Path,
+    offset: int,
+    *,
+    logger: EventLogger,
+    default_dst_port: int,
+    default_protocol: str,
+) -> int:
+    """Incrementally read new JSONL records from Cowrie and advance byte offset safely."""
+    if not json_path.exists():
+        return offset
+    try:
+        size = json_path.stat().st_size
+        if size < offset:
+            offset = 0
+        with json_path.open("r", encoding="utf-8", errors="replace") as fh:
+            fh.seek(offset)
+            while True:
+                line = fh.readline()
+                if not line:
+                    break
+                offset = fh.tell()
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                rec = json.loads(stripped)
+                map_cowrie_event(
+                    rec,
+                    logger=logger,
+                    default_dst_port=default_dst_port,
+                    default_protocol=default_protocol,
+                )
+    except Exception:
+        pass
+    return offset
+
+
 def start_cowrie_process(cfg_path: Path) -> subprocess.Popen[bytes] | None:
     """Launch Cowrie Twisted process using generated cfg inside /tmp/cowrie."""
     twistd = shutil.which("twistd") or "/cowrie/cowrie-env/bin/twistd"

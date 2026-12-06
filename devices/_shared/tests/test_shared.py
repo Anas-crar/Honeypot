@@ -9,7 +9,7 @@ from pathlib import Path
 DEVICES_DIR = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(DEVICES_DIR))
 
-from _shared.cowrie_bridge import map_cowrie_event, write_cowrie_config  # noqa: E402
+from _shared.cowrie_bridge import map_cowrie_event, tail_cowrie_json_file, write_cowrie_config  # noqa: E402
 from _shared.device_base import EventLogger, TTLStateStore, BaseAttackerState  # noqa: E402
 
 
@@ -60,6 +60,24 @@ def test_cowrie_config_removes_default_identities_and_maps_events(tmp_path: Path
     assert rows[2]["outcome"] == "success"
     assert rows[3]["command"] == "uname -a"
     assert rows[4]["details"] == "sha256=abcd"
+
+
+def test_tail_cowrie_json_file_reads_incrementally(tmp_path: Path) -> None:
+    cowrie_json = tmp_path / "cowrie.json"
+    log_file = tmp_path / "events.jsonl"
+    logger = EventLogger(log_file, sensor_id="vm-c", device_id="edge-server", device_ip="10.113.137.201")
+    cowrie_json.write_text(
+        json.dumps({"eventid": "cowrie.command.input", "src_ip": "10.0.0.5", "src_port": 4000, "session": "s2", "input": "id"}) + "\n",
+        encoding="utf-8",
+    )
+    offset = tail_cowrie_json_file(cowrie_json, 0, logger=logger, default_dst_port=22, default_protocol="ssh")
+    assert offset > 0
+    with cowrie_json.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"eventid": "cowrie.command.input", "src_ip": "10.0.0.5", "src_port": 4000, "session": "s2", "input": "uname -a"}) + "\n")
+    offset2 = tail_cowrie_json_file(cowrie_json, offset, logger=logger, default_dst_port=22, default_protocol="ssh")
+    assert offset2 > offset
+    rows = [json.loads(ln) for ln in log_file.read_text(encoding="utf-8").splitlines()]
+    assert [r["command"] for r in rows] == ["id", "uname -a"]
 
 
 def test_ttl_state_store_caps_ips() -> None:

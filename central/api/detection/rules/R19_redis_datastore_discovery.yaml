@@ -1,0 +1,13 @@
+id: R19_redis_datastore_discovery
+name: Edge Datastore Discovery
+description: Source enumerated Redis configuration, status, or stored keys on the edge server.
+severity: medium
+stage: recon
+mitre_id: T1082
+mitre_name: System Information Discovery
+mitre_tactic: Discovery
+match:
+  filter:
+    protocol: redis
+    event_type: read
+  min_events: 1

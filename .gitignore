@@ -4,3 +4,4 @@ reference/
 **/__pycache__/
 .pytest_cache/
 *.pyc
+lab.json

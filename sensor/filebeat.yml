@@ -11,8 +11,14 @@ filebeat.inputs:
 queue.disk:
   max_size: 512MB
 
-output.logstash:
-  hosts: ["central.trapsig.internal:5044"]
+setup.ilm.enabled: false
+setup.template.enabled: false
+
+output.elasticsearch:
+  hosts: ["https://central.trapsig.internal:8443"]
+  compression_level: 0
   ssl.certificate_authorities: ["/etc/trapsig/certs/ca.crt"]
   ssl.certificate: "/etc/trapsig/certs/client.crt"
   ssl.key: "/etc/trapsig/certs/client.key"
+  headers:
+    Authorization: "Bearer __SENSOR_AUTH__"

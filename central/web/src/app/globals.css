@@ -200,6 +200,56 @@ main {
 .badge.danger { color: var(--red); }
 .badge.neutral { color: var(--blue); }
 
+button.danger { border-color: #6b242c; color: #ff98a1; background: #261319; }
+
+.investigate-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(320px, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.data-table tr.selected-row td {
+  background: #13222e;
+}
+
+.row-btn {
+  cursor: pointer;
+}
+
+.timeline-list {
+  display: grid;
+  gap: 8px;
+}
+
+.timeline-entry {
+  border: 1px solid var(--border);
+  background: #0a1017;
+  padding: 8px 10px;
+}
+
+.timeline-entry.linked {
+  border-left: 3px solid var(--amber);
+}
+
+.timeline-entry.detection {
+  border-left: 3px solid var(--red);
+  background: #141118;
+}
+
+.status-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+@media (max-width: 1020px) {
+  .investigate-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 dl { display: grid; grid-template-columns: 95px 1fr; gap: 6px; margin: 0; font-size: 12px; }
 dt { color: var(--muted); }
 dd { margin: 0; font-family: ui-monospace, SFMono-Regular, monospace; overflow-wrap: anywhere; }

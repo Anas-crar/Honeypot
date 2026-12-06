@@ -1,0 +1,11 @@
+id: R01_multi_port_recon
+name: Multi-Port Service Discovery
+description: Source probed at least 3 distinct service ports in one session.
+severity: medium
+stage: recon
+mitre_id: T1046
+mitre_name: Network Service Discovery
+mitre_tactic: Discovery
+match:
+  min_events: 3
+  min_distinct_ports: 3

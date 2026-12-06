@@ -94,7 +94,16 @@ for f in agent.py filebeat.yml trapsig-sensor.service doctor.sh; do
   curl -fsS --cacert /etc/trapsig/certs/ca.crt "https://central.trapsig.internal:8443/install/sensor/${f}" -o "/opt/trapsig/sensor/${f}"
 done
 chmod +x /opt/trapsig/sensor/doctor.sh
-cp /opt/trapsig/sensor/filebeat.yml /etc/filebeat/filebeat.yml
+python3 - <<'PY'
+import json
+from pathlib import Path
+cfg = json.loads(Path("/etc/trapsig/sensor.json").read_text(encoding="utf-8"))
+fb = Path("/opt/trapsig/sensor/filebeat.yml").read_text(encoding="utf-8")
+fb = fb.replace("__SENSOR_AUTH__", f"{cfg['sensor_id']}:{cfg['token']}")
+out = Path("/etc/filebeat/filebeat.yml")
+out.write_text(fb, encoding="utf-8")
+out.chmod(0o600)
+PY
 cp /opt/trapsig/sensor/trapsig-sensor.service /etc/systemd/system/trapsig-sensor.service
 
 curl -fsS --cacert /etc/trapsig/certs/ca.crt "https://central.trapsig.internal:8443/install/devices/ip-camera.tar.gz" -o /tmp/ip-camera.tar.gz

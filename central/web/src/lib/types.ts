@@ -18,6 +18,7 @@ export interface TrapEvent {
   password?: string;
   method?: string;
   path?: string;
+  command?: string;
   user_agent?: string;
   details?: string;
 }
@@ -62,4 +63,68 @@ export interface JoinCodeResult {
   central_lab_ip: string;
   fingerprint: string;
   join_command: string;
+}
+
+export interface EngineState {
+  ready: boolean;
+  status: string;
+  label: string;
+}
+
+export interface EngineStatusMap {
+  rules: EngineState;
+  ml: EngineState;
+  anomaly: EngineState;
+}
+
+export interface DetectionRecord {
+  detection_id: string;
+  session_id: string;
+  src_ip: string;
+  session_status: string;
+  rule_id: string;
+  rule_name: string;
+  description: string;
+  severity: "low" | "medium" | "high" | "critical" | string;
+  stage: "recon" | "credentials" | "intrusion" | "manipulation" | string;
+  mitre_id: string;
+  mitre_name: string;
+  mitre_tactic: string;
+  reason: string;
+  devices: string[];
+  protocols: string[];
+  event_ids: string[];
+  matched_event_count: number;
+  first_seen?: string;
+  last_seen?: string;
+  detected_at: string;
+  engines: string[];
+}
+
+export interface SessionSummary {
+  session_id: string;
+  src_ip: string;
+  status: "open" | "closed" | string;
+  first_seen: string;
+  last_seen: string;
+  duration_seconds: number;
+  event_count: number;
+  devices: string[];
+  protocols: string[];
+  sensors: string[];
+  event_ids: string[];
+  detection_count: number;
+  highest_severity: string;
+  attack_stage: string;
+  engines_agreed: string[];
+  mitre_ids: string[];
+  rule_ids: string[];
+  detections: DetectionRecord[];
+}
+
+export interface SessionDetail {
+  session: SessionSummary;
+  events: TrapEvent[];
+  detections: DetectionRecord[];
+  engines?: EngineStatusMap;
 }

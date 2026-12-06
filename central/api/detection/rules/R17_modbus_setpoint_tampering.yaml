@@ -1,0 +1,14 @@
+id: R17_modbus_setpoint_tampering
+name: Industrial Setpoint Register Modification
+description: Source wrote to Modbus holding registers (FC6 or FC16) controlling process setpoints.
+severity: critical
+stage: manipulation
+mitre_id: T0836
+mitre_name: Modify Parameter
+mitre_tactic: Impair Process Control
+match:
+  filter:
+    protocol: modbus
+    event_type: write
+    command_regex: "(?i)^fc(6|16)\\b"
+  min_events: 1

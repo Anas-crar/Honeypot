@@ -30,8 +30,8 @@ for _cand in (DEVICE_DIR, DEVICE_DIR.parent):
 
 from _shared.cowrie_bridge import (  # noqa: E402
     DEFAULT_RUNTIME_DIR,
-    map_cowrie_event,
     start_cowrie_process,
+    tail_cowrie_json_file,
     write_cowrie_config,
 )
 from _shared.device_base import (  # noqa: E402
@@ -500,19 +500,14 @@ class DvrRecorderDevice:
         offset = 0
         while True:
             self._refresh_settings()
-            if self._cowrie_json_path and self._cowrie_json_path.exists():
-                try:
-                    with self._cowrie_json_path.open("r", encoding="utf-8", errors="replace") as fh:
-                        fh.seek(offset)
-                        for line in fh:
-                            offset = fh.tell()
-                            line = line.strip()
-                            if not line:
-                                continue
-                            rec = json.loads(line)
-                            map_cowrie_event(rec, logger=self.logger, default_dst_port=self.telnet_port_target, default_protocol="telnet")
-                except Exception:
-                    pass
+            if self._cowrie_json_path:
+                offset = tail_cowrie_json_file(
+                    self._cowrie_json_path,
+                    offset,
+                    logger=self.logger,
+                    default_dst_port=self.telnet_port_target,
+                    default_protocol="telnet",
+                )
             await asyncio.sleep(0.5)
 
     async def start(self, host: str = "0.0.0.0", start_cowrie: bool = True) -> None:

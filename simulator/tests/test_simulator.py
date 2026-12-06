@@ -1,0 +1,95 @@
+"""Tests for TRAPSIG Stage 4 Simulator CLI and network safety guards."""
+
+from __future__ import annotations
+
+import json
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+SIM_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SIM_DIR))
+
+from scenarios import ensure_private_ip, validate_lab_pack  # noqa: E402
+import trapsig_sim  # noqa: E402
+
+
+def test_refuses_public_and_unspecified_ips(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="non-private"):
+        ensure_private_ip("8.8.8.8")
+    with pytest.raises(ValueError, match="non-private"):
+        ensure_private_ip("1.1.1.1")
+    with pytest.raises(ValueError, match="non-private"):
+        ensure_private_ip("0.0.0.0")
+    assert ensure_private_ip("10.113.137.120") == "10.113.137.120"
+    assert ensure_private_ip("192.168.56.10") == "192.168.56.10"
+
+    bad_pack = {
+        "central_lab_ip": "10.113.137.47",
+        "targets": [{"sensor_id": "pi", "device_id": "ip-camera", "lab_ip": "8.8.8.8"}],
+    }
+    lab_file = tmp_path / "lab.json"
+    lab_file.write_text(json.dumps(bad_pack), encoding="utf-8")
+    with pytest.raises(ValueError, match="non-private"):
+        validate_lab_pack(bad_pack)
+    rc = trapsig_sim.main(["--lab", str(lab_file), "run", "benign"])
+    assert rc == 1
+
+
+def test_missing_required_device_stops_with_clear_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    pack = {
+        "central_lab_ip": "10.113.137.47",
+        "targets": [{"sensor_id": "pi", "device_id": "ip-camera", "lab_ip": "10.113.137.120", "running": True}],
+    }
+    lab_file = tmp_path / "lab.json"
+    lab_file.write_text(json.dumps(pack), encoding="utf-8")
+    rc = trapsig_sim.main(["--lab", str(lab_file), "run", "plc-tamper"])
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert "industrial-plc" in captured.err
+
+
+def test_benign_scenario_runs_against_local_http_server(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    seen_paths: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen_paths.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, format: str, *args: object) -> None:
+            return None
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        pack = {
+            "central_lab_ip": "127.0.0.1",
+            "targets": [
+                {
+                    "sensor_id": "pi",
+                    "device_id": "ip-camera",
+                    "lab_ip": "127.0.0.1",
+                    "running": True,
+                    "ports": [{"name": "http", "port": port}],
+                }
+            ],
+        }
+        lab_file = tmp_path / "lab.json"
+        lab_file.write_text(json.dumps(pack), encoding="utf-8")
+        assert trapsig_sim.main(["--lab", str(lab_file), "targets"]) == 0
+        assert trapsig_sim.main(["--lab", str(lab_file), "list"]) == 0
+        assert trapsig_sim.main(["--lab", str(lab_file), "run", "benign"]) == 0
+        assert seen_paths == ["/", "/styles.css", "/health"]
+        out = capsys.readouterr().out
+        assert "3/3 step(s) succeeded" in out
+    finally:
+        server.shutdown()
+        server.server_close()

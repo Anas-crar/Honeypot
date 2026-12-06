@@ -1,0 +1,13 @@
+id: R04_rtsp_stream_probing
+name: RTSP Video Stream Probing
+description: Attacker queried RTSP stream endpoints on a camera or DVR device.
+severity: low
+stage: recon
+mitre_id: T1046
+mitre_name: Network Service Discovery
+mitre_tactic: Discovery
+match:
+  filter:
+    protocol: rtsp
+    event_type: read
+  min_events: 1

@@ -1,0 +1,11 @@
+id: R02_multi_device_sweep
+name: Multi-Device Lab Sweep
+description: Source contacted at least 3 different honeypot devices in one session.
+severity: medium
+stage: recon
+mitre_id: T1595
+mitre_name: Active Scanning
+mitre_tactic: Reconnaissance
+match:
+  min_events: 3
+  min_distinct_devices: 3

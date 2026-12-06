@@ -1,0 +1,12 @@
+id: R10_firmware_or_file_upload
+name: Firmware or File Upload Attempt
+description: Attacker attempted to upload firmware or a file to a honeypot device.
+severity: critical
+stage: manipulation
+mitre_id: T1105
+mitre_name: Ingress Tool Transfer
+mitre_tactic: Command and Control
+match:
+  filter:
+    event_type: upload_attempt
+  min_events: 1

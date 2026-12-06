@@ -64,17 +64,50 @@ def test_generated_certs_pass_strict_x509_verification(tmp_path: Path) -> None:
     t.join(timeout=2)
 
 
-def test_logstash_config_requires_mtls_and_deduplicates_event_id() -> None:
-    conf = (REPO_ROOT / "central" / "elastic" / "logstash.conf").read_text(encoding="utf-8")
-    assert "ssl_enabled => true" in conf
-    assert 'ssl_client_authentication => "required"' in conf
-    assert 'document_id => "%{event_id}"' in conf
-    assert "trapsig-dead-letter-" in conf
+def test_direct_bulk_ingest_deduplicates_and_routes_dead_letters(tmp_path: Path) -> None:
+    store = InMemoryStore(devices_dir=REPO_ROOT / "devices")
+    certs_dir = tmp_path / "certs"
+    ensure_ca_and_server_cert(certs_dir, ["10.113.137.47"])
+    client = TestClient(create_sensor_app(store=store, certs_dir=certs_dir))
+
+    code = store.create_join_code("pi")["code"]
+    joined = client.post("/api/sensors/join", json={"code": code, "arch": "arm64", "lab_ip": "10.113.137.120"}).json()
+    auth = {"Authorization": f"Bearer pi:{joined['token']}"}
+
+    # Unauthenticated direct bulk or root ping must be rejected cleanly.
+    assert client.get("/").status_code == 401
+    assert client.post("/_bulk", content=b"").status_code == 401
+
+    ping = client.get("/", headers=auth)
+    assert ping.status_code == 200
+    assert ping.headers.get("x-elastic-product") == "Elasticsearch"
+
+    lic = client.get("/_license?human=false", headers=auth)
+    assert lic.status_code == 200
+    assert lic.json()["license"]["status"] == "active"
+    assert lic.json()["license"]["type"] == "basic"
+
+    bulk_lines = "\n".join([
+        '{"index":{}}',
+        '{"schema_version":"1.0","event_id":"ev-dedup-1","event_time":"2026-12-07T01:00:00Z","sensor_id":"pi","device_id":"ip-camera","src_ip":"10.0.0.50","event_type":"http_request","outcome":"success"}',
+        '{"index":{}}',
+        '{"schema_version":"1.0","event_id":"ev-dedup-1","event_time":"2026-12-07T01:00:00Z","sensor_id":"pi","device_id":"ip-camera","src_ip":"10.0.0.50","event_type":"http_request","outcome":"success"}',
+        '{"index":{}}',
+        '{"error":"bad_json","event_type":"unknown_type"}',
+        "",
+    ])
+    res = client.post("/_bulk", headers=auth, content=bulk_lines.encode("utf-8"))
+    assert res.status_code == 200
+    assert res.json()["errors"] is False
+    assert len(store.events) == 1
+    assert store.events[0]["received_time"]
+    assert len(store.dead_letters) == 1
 
 
-def test_filebeat_config_enables_disk_queue_and_mtls() -> None:
+def test_filebeat_config_enables_disk_queue_and_direct_tls_ingest() -> None:
     fb = (REPO_ROOT / "sensor" / "filebeat.yml").read_text(encoding="utf-8")
     assert "queue.disk:" in fb
+    assert "output.elasticsearch:" in fb
     assert "ssl.certificate_authorities:" in fb
     assert "ssl.certificate:" in fb
     assert "ssl.key:" in fb

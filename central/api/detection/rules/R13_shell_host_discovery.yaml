@@ -1,0 +1,16 @@
+id: R13_shell_host_discovery
+name: Host Environment Fingerprinting
+description: Attacker ran system information discovery commands in an interactive shell.
+severity: medium
+stage: intrusion
+mitre_id: T1082
+mitre_name: System Information Discovery
+mitre_tactic: Discovery
+match:
+  filter:
+    protocol:
+      - ssh
+      - telnet
+    event_type: command
+    command_regex: "(?i)\\b(uname|id|whoami|cat\\s+/proc|busybox|ps|ifconfig|ip\\s+addr)\\b"
+  min_events: 1

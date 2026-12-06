@@ -1,0 +1,13 @@
+id: R11_device_reboot_disruption
+name: Remote Device Reboot Triggered
+description: Attacker issued a reboot command to restart a honeypot device.
+severity: high
+stage: manipulation
+mitre_id: T1529
+mitre_name: System Shutdown/Reboot
+mitre_tactic: Impact
+match:
+  filter:
+    event_type: command
+    command_regex: "(?i)\\breboot\\b"
+  min_events: 1

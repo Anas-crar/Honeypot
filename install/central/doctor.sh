@@ -15,10 +15,15 @@ curl -fsS http://192.168.56.10:8000/health >/dev/null && ok "Admin API reachable
 curl -fsS --cacert /var/lib/trapsig/certs/ca.crt https://127.0.0.1:8443/health >/dev/null && ok "Sensor API TLS healthy" || bad "Sensor API unreachable" "cd /opt/trapsig/central && sudo docker compose logs sensor-api"
 curl -fsS http://192.168.56.10:3000/ >/dev/null && ok "Dashboard web UI reachable on Host-Only" || bad "Web UI unreachable" "cd /opt/trapsig/central && sudo docker compose logs web"
 
-if ss -tln | grep -q ":5044"; then
-  ok "Logstash Beats listener on :5044 active"
+if ss -tln | grep -q ":8443"; then
+  code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST https://127.0.0.1:8443/_bulk || true)
+  if [ "$code" = "401" ]; then
+    ok "Direct telemetry ingest on :8443 active (rejects unauthenticated requests)"
+  else
+    bad "Direct ingest :8443 returned unexpected HTTP $code" "sudo docker compose logs sensor-api"
+  fi
 else
-  bad "Logstash :5044 not listening" "cd /opt/trapsig/central && sudo docker compose logs logstash"
+  bad "Sensor API :8443 not listening" "cd /opt/trapsig/central && sudo docker compose logs sensor-api"
 fi
 
 echo "Summary: $PASS passed, $FAIL failed"

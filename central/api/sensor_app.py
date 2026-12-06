@@ -11,8 +11,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import PlainTextResponse, Response
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
 from certs import ensure_ca_and_server_cert, issue_client_cert
 from models import (
@@ -20,8 +20,9 @@ from models import (
     SensorHeartbeatResponse,
     SensorJoinRequest,
     SensorJoinResponse,
+    SimulatorPreflightRequest,
 )
-from store import BaseStore, ElasticsearchStore
+from store import BaseStore, ElasticsearchStore, utc_iso
 
 CERTS_DIR = Path(os.environ.get("TRAPSIG_CERTS_DIR", "/data/certs"))
 LAB_IP_FILE = Path(os.environ.get("TRAPSIG_LAB_IP_FILE", "/data/central_lab_ip"))
@@ -34,6 +35,20 @@ def _extract_bearer(authorization: str | None) -> str:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Missing bearer token")
     return authorization.removeprefix("Bearer ").strip()
+
+
+def _authenticate_ingest(store: BaseStore, authorization: str | None) -> str:
+    creds = _extract_bearer(authorization)
+    sensor_id, sep, token = creds.partition(":")
+    if not sep or store.authenticate_sensor(sensor_id, token) is None:
+        raise HTTPException(status_code=401, detail="Invalid sensor ingest credentials")
+    return sensor_id
+
+
+def _authenticate_simulator(store: BaseStore, authorization: str | None) -> None:
+    token = _extract_bearer(authorization)
+    if not store.authenticate_simulator_token(token):
+        raise HTTPException(status_code=401, detail="Invalid simulator token")
 
 
 def _read_lab_ip() -> str:
@@ -66,6 +81,90 @@ def create_sensor_app(
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/")
+    def elastic_info(authorization: str | None = Header(default=None)) -> JSONResponse:
+        _authenticate_ingest(active_store, authorization)
+        return JSONResponse(
+            content={
+                "name": "trapsig-sensor-ingest",
+                "cluster_name": "trapsig",
+                "cluster_uuid": "trapsig-cluster",
+                "version": {
+                    "number": "8.19.26",
+                    "build_flavor": "default",
+                    "build_type": "deb",
+                    "build_hash": "trapsig",
+                    "build_snapshot": False,
+                    "lucene_version": "9.12.2",
+                    "minimum_wire_compatibility_version": "7.17.0",
+                    "minimum_index_compatibility_version": "7.0.0",
+                },
+                "tagline": "You Know, for Search",
+            },
+            headers={"X-Elastic-Product": "Elasticsearch"},
+        )
+
+    @app.get("/_license")
+    def elastic_license(authorization: str | None = Header(default=None)) -> JSONResponse:
+        _authenticate_ingest(active_store, authorization)
+        return JSONResponse(
+            content={
+                "license": {
+                    "status": "active",
+                    "uid": "trapsig-basic-license",
+                    "type": "basic",
+                    "issue_date": "2026-01-01T00:00:00.000Z",
+                    "issue_date_in_millis": 1767225600000,
+                    "max_nodes": 1,
+                    "issued_to": "trapsig",
+                    "issuer": "elasticsearch",
+                }
+            },
+            headers={"X-Elastic-Product": "Elasticsearch"},
+        )
+
+    @app.post("/_bulk")
+    @app.post("/_bulk/")
+    async def elastic_bulk_ingest(
+        request: Request,
+        authorization: str | None = Header(default=None),
+    ) -> JSONResponse:
+        import json as _json
+
+        sensor_id = _authenticate_ingest(active_store, authorization)
+        raw_body = (await request.body()).decode("utf-8", errors="replace")
+        lines = [ln for ln in raw_body.splitlines() if ln.strip()]
+        docs: list[dict[str, Any]] = []
+        idx = 0
+        while idx < len(lines):
+            try:
+                header_obj = _json.loads(lines[idx])
+            except Exception:
+                docs.append({"error": "malformed_bulk_header", "raw": lines[idx][:256]})
+                idx += 1
+                continue
+            if not isinstance(header_obj, dict) or not any(k in header_obj for k in ("index", "create", "update", "delete")):
+                docs.append(header_obj if isinstance(header_obj, dict) else {"error": "unexpected_doc"})
+                idx += 1
+                continue
+            if idx + 1 >= len(lines):
+                break
+            try:
+                doc_obj = _json.loads(lines[idx + 1])
+                if isinstance(doc_obj, dict):
+                    docs.append(doc_obj)
+                else:
+                    docs.append({"error": "non_object_doc"})
+            except Exception:
+                docs.append({"error": "malformed_event_json", "raw": lines[idx + 1][:256]})
+            idx += 2
+
+        items = active_store.ingest_event_batch(sensor_id, docs)
+        return JSONResponse(
+            content={"took": 1, "errors": False, "items": items},
+            headers={"X-Elastic-Product": "Elasticsearch"},
+        )
 
     @app.get("/install/join.sh", response_class=PlainTextResponse)
     def get_join_script() -> str:
@@ -138,6 +237,22 @@ def create_sensor_app(
             desired_device=updated.get("desired_device"),
             settings=active_store.effective_settings(updated),
         )
+
+    @app.get("/api/simulator/targets")
+    def simulator_targets(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+        _authenticate_simulator(active_store, authorization)
+        return {
+            "targets": active_store.build_simulator_targets(),
+            "generated_at": utc_iso(),
+        }
+
+    @app.post("/api/simulator/preflight")
+    def simulator_preflight(
+        body: SimulatorPreflightRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _authenticate_simulator(active_store, authorization)
+        return active_store.check_preflight_marker(body.marker)
 
     return app
 

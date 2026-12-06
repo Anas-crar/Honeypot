@@ -63,3 +63,15 @@ class SensorSettingsRequest(BaseModel):
     serial: str | None = Field(default=None, max_length=64)
     username: str | None = Field(default=None, max_length=64)
     password: str | None = Field(default=None, max_length=64)
+
+
+class ConfigUpdateRequest(BaseModel):
+    session_quiet_seconds: int = Field(ge=10, le=3600)
+
+
+class SimulatorPackRequest(BaseModel):
+    central_lab_ip: str | None = Field(default=None, max_length=64)
+
+
+class SimulatorPreflightRequest(BaseModel):
+    marker: str = Field(min_length=4, max_length=64)
