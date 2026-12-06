@@ -5,6 +5,11 @@ model: KV-240HD
 firmware: 2.4.1-r19
 serial: KV240-88412
 hostname: kv240-cam
+requirements:
+  arches:
+    - amd64
+    - arm64
+  min_memory_mb: 256
 services:
   - name: http
     transport: tcp

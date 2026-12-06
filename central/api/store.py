@@ -69,6 +69,28 @@ def apply_settings_patch(existing_overrides: dict[str, Any], patch: dict[str, An
     return merged
 
 
+DEMO_SET: dict[str, str] = {
+    "pi": "ip-camera",
+    "vm-a": "dvr-recorder",
+    "vm-b": "industrial-plc",
+    "vm-c": "edge-server",
+}
+
+
+def check_device_compatibility(sensor: dict[str, Any], device: dict[str, Any]) -> str | None:
+    """Return a plain reason if a device cannot run on a sensor, else None."""
+    reqs = device.get("requirements") or {}
+    arches = [str(a) for a in (reqs.get("arches") or [])]
+    sensor_arch = str(sensor.get("arch", "unknown"))
+    if arches and sensor_arch != "unknown" and sensor_arch not in arches:
+        return f"Requires {'/'.join(arches)}; sensor {sensor.get('sensor_id')} is {sensor_arch}."
+    min_mem = int(reqs.get("min_memory_mb") or 0)
+    total_mem = int(sensor.get("memory_total_mb") or 0)
+    if min_mem > 0 and total_mem > 0 and total_mem < min_mem:
+        return f"Needs {min_mem} MB RAM; sensor {sensor.get('sensor_id')} has {total_mem} MB."
+    return None
+
+
 class BaseStore:
     """Common operations for join codes, sensors, system logs, and events."""
 
@@ -117,6 +139,7 @@ class BaseStore:
                 "vendor": str(cfg.get("vendor", "")),
                 "model": str(cfg.get("model", "")),
                 "services": cfg.get("services", []),
+                "requirements": cfg.get("requirements", {}),
             })
         return devices
 

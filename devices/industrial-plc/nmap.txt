@@ -1,0 +1,46 @@
+# Nmap & Port Verification Output (`industrial-plc`)
+
+Scanned from Raspberry Pi (`10.113.137.120`) against Sensor VM B (`vm-b` / `amd64`, Lab IP `10.113.137.238`):
+
+```text
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 01:19 IST
+Nmap scan report for 10.113.137.238
+Host is up (0.033s latency).
+Not shown: 65532 closed tcp ports (conn-refused)
+PORT    STATE SERVICE
+21/tcp  open  ftp
+80/tcp  open  http
+502/tcp open  mbap
+
+Nmap done: 3 IP addresses (3 hosts up) scanned in 28.98 seconds
+```
+
+```text
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 01:19 IST
+Nmap scan report for 10.113.137.238
+Host is up (0.0094s latency).
+
+PORT     STATE  SERVICE VERSION
+21/tcp   open   ftp
+| fingerprint-strings:
+|   GenericLines, NULL, SMBProgNeg:
+|     220 AA-M400 FTP Service Ready
+|   Help, SSLSessionReq:
+|     220 AA-M400 FTP Service Ready
+|_    logged in.
+22/tcp   closed ssh
+23/tcp   closed telnet
+80/tcp   open   http    lighttpd 1.4.67
+|_http-title: Alder Automation AA-M400 - PLC Login
+|_http-server-header: lighttpd/1.4.67
+502/tcp  open   modbus  Modbus TCP
+554/tcp  closed rtsp
+6379/tcp closed redis
+1 service unrecognized despite returning data.
+```
+
+### Service Notes (Section 8.2)
+- **`21/tcp` (`ftp`):** Banner `220 AA-M400 FTP Service Ready` is an invented hardware banner (explaining Nmap's `1 service unrecognized` probe note).
+- **`80/tcp` (`http`):** `lighttpd 1.4.67` with title `Alder Automation AA-M400 - PLC Login`.
+- **`502/tcp` (`modbus`):** Recognized cleanly as `Modbus TCP`. Live FC `3` probe read holding register `1 = 1200` (`0x04b0`) and logged `modbus` read/connect/disconnect to Central Elasticsearch.
+- **Isolation:** `22/tcp` and all 65,532 remaining TCP ports are closed.

@@ -91,11 +91,17 @@ def create_sensor_app(
         if not (dev_dir / "device.yaml").exists():
             raise HTTPException(status_code=404, detail="Device not found")
         buf = io.BytesIO()
+        shared_dir = active_store.devices_dir / "_shared"
         with tarfile.open(fileobj=buf, mode="w:gz") as tar:
             for item in dev_dir.rglob("*"):
                 if "__pycache__" in item.parts or item.suffix == ".pyc":
                     continue
                 tar.add(item, arcname=item.relative_to(dev_dir))
+            if shared_dir.is_dir():
+                for item in shared_dir.rglob("*"):
+                    if "__pycache__" in item.parts or "tests" in item.parts or item.suffix == ".pyc":
+                        continue
+                    tar.add(item, arcname=Path("_shared") / item.relative_to(shared_dir))
         return Response(content=buf.getvalue(), media_type="application/gzip")
 
     @app.post("/api/sensors/join", response_model=SensorJoinResponse)

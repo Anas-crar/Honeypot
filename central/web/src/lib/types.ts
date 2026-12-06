@@ -52,6 +52,7 @@ export interface DeviceCatalogItem {
   vendor: string;
   model: string;
   services: { name: string; transport: string; port: number }[];
+  requirements?: { arches?: string[]; min_memory_mb?: number };
 }
 
 export interface JoinCodeResult {

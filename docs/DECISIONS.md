@@ -88,3 +88,16 @@ All results below are **tested by the owner on hardware** unless explicitly mark
   - **Tested by owner on hardware:** `trapsig-vm-a` joined (`amd64`), `pi` (`arm64`) rebooted with `02:be:77:dc:a1:c4` MAC and `kv240-cam` hostname, both passing `doctor.sh` (`9 passed, 0 failed`), and cross-scans (`nmap -p- -T4` + `nmap -sV -sC`) saved in `devices/ip-camera/nmap.txt` (`vm-a` showed only `80/tcp` and `554/tcp` open; Pi `iptables -L INPUT` verified `ACCEPT 10.113.137.48 dpt:22` + `REJECT 0.0.0.0/0 dpt:22`).
   - **Not tested on hardware yet:** Interactive dashboard Settings override (`operator`/`testpass99`) on `vm-a`, browser walkthrough of `/settings` `/network` `/system/upload` `/system/reboot`, post-fix `nmap -p 22` re-scan of Pi (`10.113.137.120`), and Fedora attacker-PC scans (deferred).
   - **Owner approval:** Owner approved Stage 2 (`"and yes i approve stage 2"`).
+
+## Stage 3 Demo Set, 3 Sensor VMs, and Section 14 Targets (Dec 7, 2026)
+- **Shared Foundation (`devices/_shared/`):** Extracted schema `1.0` `EventLogger`, `ConnectionLimiter`, bounded `TTLStateStore`, HTTP helpers, and `cowrie_bridge.py` (`sensor_app.py` packages `_shared/` into every `{device_id}.tar.gz` bundle).
+- **Cowrie Packaging Decision:** `cowrie/cowrie:3.1.2` Docker Hub image is distroless (no `/bin/sh`); switched `dvr-recorder` and `edge-server` to `python:3.13-slim` + pinned PyPI **`cowrie==3.1.3`** (`BSD-3-Clause`, `cryptography==50.0.1`), running non-root UID `1000` with runtime config/keys/downloads written inside `/tmp/cowrie` (`--read-only` rootfs compatible).
+- **FTP Port Policy (`industrial-plc`):** Owner approved exposing only listed port `21/tcp` (without dynamic passive data ports) so Nmap scans match `device.yaml` (`21`, `80`, `502`) strictly.
+- **Stage 3 Hardware Verification (Dec 7, 2026):**
+  - All 4 sensors ran the full demo set simultaneously (`online: true`, `device_status: running`): `pi` (`10.113.137.120`, `ip-camera`), `vm-a` (`10.113.137.113`, `dvr-recorder`), `vm-b` (`10.113.137.238`, `industrial-plc`), `vm-c` (`10.113.137.201`, `edge-server`).
+  - Live probes verified all 9 protocol ports (`80/554/23`, `80/21/502`, `80/6379/22`) and delivered telemetry from all 4 sensors to Central Elasticsearch.
+  - Full TCP Nmap scan verified on `vm-b` (`21`, `80`, `502` open, `65532` closed).
+- **Section 14 Resource Measurements:**
+  - **Pi:** `333`–`342 MB` used out of `3,795 MB` (`free -m`: `333 MB` used) — **PASS** (target `< 1.5 GB` used; under simulator load pending Stage 4).
+  - **Sensor VMs (`vm-a`, `vm-b`, `vm-c`):** `454`–`528 MB` used out of `967 MB` each.
+  - **Main PC (16 GB laptop, 4 VMs running):** `FreePhysicalMemory` = **`697 MB`** (`trapsig.ps1 doctor`) / `Available MBytes` = **`1,710 MB`** (`Get-Counter '\Memory\Available MBytes'`) while browser + dev CLI were open — **BELOW 2,560 MB target** (`Section 14`: stop and ask owner whether to drop Logstash + shrink Central VM from 4 GB -> 3 GB, or re-test without dev IDE open).

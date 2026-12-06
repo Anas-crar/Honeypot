@@ -14,7 +14,7 @@ from fastapi.responses import StreamingResponse
 
 from certs import ensure_ca_and_server_cert
 from models import AssignDeviceRequest, JoinCodeCreateRequest, JoinCodeResponse, SensorSettingsRequest
-from store import BaseStore, ElasticsearchStore
+from store import BaseStore, DEMO_SET, ElasticsearchStore, check_device_compatibility
 
 CERTS_DIR = Path(os.environ.get("TRAPSIG_CERTS_DIR", "/data/certs"))
 LAB_IP_FILE = Path(os.environ.get("TRAPSIG_LAB_IP_FILE", "/data/central_lab_ip"))
@@ -133,13 +133,39 @@ def create_admin_app(store: BaseStore | None = None, certs_dir: Path | None = No
     @app.post("/api/sensors/{sensor_id}/assign")
     def assign_device(sensor_id: str, body: AssignDeviceRequest) -> dict[str, Any]:
         if body.device_id is not None:
-            valid_ids = {d["id"] for d in active_store.list_devices()}
-            if body.device_id not in valid_ids:
+            devs = {d["id"]: d for d in active_store.list_devices()}
+            if body.device_id not in devs:
                 raise HTTPException(status_code=400, detail="Unknown device_id")
+            sensor_map = {s["sensor_id"]: s for s in active_store.list_sensors()}
+            if sensor_id in sensor_map:
+                reason = check_device_compatibility(sensor_map[sensor_id], devs[body.device_id])
+                if reason:
+                    raise HTTPException(status_code=400, detail=reason)
         updated = active_store.assign_device(sensor_id, body.device_id, body.overrides)
         if updated is None:
             raise HTTPException(status_code=404, detail="Sensor not found")
         return {"sensor_id": sensor_id, "desired_device": updated.get("desired_device")}
+
+    @app.post("/api/demo-set")
+    def apply_demo_set() -> dict[str, Any]:
+        sensors = {s["sensor_id"]: s for s in active_store.list_sensors()}
+        devs = {d["id"]: d for d in active_store.list_devices()}
+        assigned: dict[str, str] = {}
+        skipped: dict[str, str] = {}
+        for slot, dev_id in DEMO_SET.items():
+            if slot not in sensors:
+                skipped[slot] = "Sensor not joined"
+                continue
+            if dev_id not in devs:
+                skipped[slot] = f"Device {dev_id} not available"
+                continue
+            reason = check_device_compatibility(sensors[slot], devs[dev_id])
+            if reason:
+                skipped[slot] = reason
+                continue
+            active_store.assign_device(slot, dev_id, sensors[slot].get("overrides") or {})
+            assigned[slot] = dev_id
+        return {"assigned": assigned, "skipped": skipped}
 
     @app.post("/api/sensors/{sensor_id}/settings")
     def update_sensor_settings(sensor_id: str, body: SensorSettingsRequest) -> dict[str, Any]:

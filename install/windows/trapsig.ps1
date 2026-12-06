@@ -5,6 +5,8 @@ param(
     [string]$BaseVm = "stage0-test",
     [ValidateSet("vm-a", "vm-b", "vm-c")]
     [string]$SensorId = "vm-a",
+    [string]$JoinCommand = "",
+    [switch]$AllSensors,
     [string]$SshUser = "debian",
     [switch]$DeleteVMs
 )
@@ -112,8 +114,54 @@ function Invoke-Doctor {
     } else {
         Write-Host "[PASS] AC power connected (or desktop)."
     }
+    $sleepOut = & powercfg /q SCHEME_CURRENT SUB_SLEEP STANDBYIDLE 2>$null
+    $acMatch = ($sleepOut | Select-String "Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)") | Select-Object -First 1
+    if ($acMatch) {
+        $sec = [Convert]::ToInt32($acMatch.Matches[0].Groups[1].Value, 16)
+        if ($sec -eq 0) {
+            Write-Host "[PASS] AC sleep timeout is Never (0s)."
+        } else {
+            Write-Host "[WARN] AC sleep timeout is ${sec}s; set Windows AC sleep to Never before demos."
+        }
+    }
     $running = & $VBox list runningvms
     Write-Host "[INFO] Running VMs:`n$running"
+}
+
+function Provision-SensorVm([string]$TargetId, [string]$JoinCmd) {
+    $vmName = "trapsig-$TargetId"
+    $staticIp = $SensorHostOnlyIps[$TargetId]
+    Ensure-VmRunning $vmName 1024 1
+    $sshIp = Wait-ForSsh $vmName $staticIp
+    Write-Host "Configuring Host-Only IP (${staticIp}) and SSH isolation on ${vmName} (${sshIp})..."
+    $remoteSetup = @"
+set -e
+cat <<EOF | sudo tee /etc/network/interfaces.d/enp0s8 >/dev/null
+auto enp0s8
+iface enp0s8 inet static
+    address ${staticIp}
+    netmask 255.255.255.0
+EOF
+sudo ip addr replace ${staticIp}/24 dev enp0s8 2>/dev/null || sudo ip addr add ${staticIp}/24 dev enp0s8 2>/dev/null || true
+sudo systemctl disable --now ssh.socket 2>/dev/null || true
+sudo systemctl enable ssh.service
+printf 'ListenAddress %s\nAddressFamily inet\n' '${staticIp}' | sudo tee /etc/ssh/sshd_config.d/99-trapsig.conf >/dev/null
+sudo systemctl restart ssh
+sudo systemctl disable --now avahi-daemon.socket avahi-daemon.service 2>/dev/null || true
+"@
+    $remoteOneLine = ($remoteSetup -replace "`r", "")
+    ssh -t "${SshUser}@${sshIp}" $remoteOneLine
+    Start-Sleep 2
+    if ($JoinCmd) {
+        Write-Host "Running provided join command inside ${vmName} (${staticIp})..."
+        ssh -t "${SshUser}@${staticIp}" $JoinCmd
+    } else {
+        Write-Host ""
+        Write-Host "=== Sensor VM ${vmName} ready ==="
+        Write-Host "1. Open http://${CentralHostOnlyIp}:3000/honeypots and generate a join code for ${TargetId}."
+        Write-Host "2. SSH in from Main PC:  ssh ${SshUser}@${staticIp}"
+        Write-Host "3. Paste the one-line python3 join command inside the SSH session."
+    }
 }
 
 Require-VBox
@@ -157,33 +205,13 @@ switch ($Action) {
         }
     }
     "add-sensor" {
-        $vmName = "trapsig-$SensorId"
-        $staticIp = $SensorHostOnlyIps[$SensorId]
-        Ensure-VmRunning $vmName 1024 1
-        $sshIp = Wait-ForSsh $vmName $staticIp
-        Write-Host "Configuring Host-Only IP (${staticIp}) and SSH isolation on ${vmName} (${sshIp})..."
-        $remoteSetup = @"
-set -e
-cat <<EOF | sudo tee /etc/network/interfaces.d/enp0s8 >/dev/null
-auto enp0s8
-iface enp0s8 inet static
-    address ${staticIp}
-    netmask 255.255.255.0
-EOF
-sudo ip addr replace ${staticIp}/24 dev enp0s8 2>/dev/null || sudo ip addr add ${staticIp}/24 dev enp0s8 2>/dev/null || true
-sudo systemctl disable --now ssh.socket 2>/dev/null || true
-sudo systemctl enable ssh.service
-printf 'ListenAddress %s\nAddressFamily inet\n' '${staticIp}' | sudo tee /etc/ssh/sshd_config.d/99-trapsig.conf >/dev/null
-sudo systemctl restart ssh
-sudo systemctl disable --now avahi-daemon.socket avahi-daemon.service 2>/dev/null || true
-"@
-        $remoteOneLine = ($remoteSetup -replace "`r", "")
-        ssh -t "${SshUser}@${sshIp}" $remoteOneLine
-        Write-Host ""
-        Write-Host "=== Sensor VM ${vmName} ready ==="
-        Write-Host "1. Open http://${CentralHostOnlyIp}:3000/honeypots and generate a join code for ${SensorId}."
-        Write-Host "2. SSH in from Main PC:  ssh ${SshUser}@${staticIp}"
-        Write-Host "3. Paste the one-line python3 join command inside the SSH session."
+        if ($AllSensors) {
+            foreach ($slot in @("vm-a", "vm-b", "vm-c")) {
+                Provision-SensorVm $slot ""
+            }
+        } else {
+            Provision-SensorVm $SensorId $JoinCommand
+        }
     }
     "install" {
         Invoke-Doctor

@@ -1,0 +1,39 @@
+id: industrial-plc
+name: Line Controller PLC
+vendor: Alder Automation
+model: AA-M400
+firmware: 3.6.2
+serial: AAM4-72019
+hostname: plc-line-01
+requirements:
+  arches:
+    - amd64
+    - arm64
+  min_memory_mb: 256
+services:
+  - name: modbus
+    transport: tcp
+    port: 502
+  - name: http
+    transport: tcp
+    port: 80
+  - name: ftp
+    transport: tcp
+    port: 21
+credentials:
+  username: operator
+  password: plc400ctrl
+plc:
+  run_mode: RUN
+  line_speed_rpm: 1200
+  tank_level_pct: 68
+  valve_open: true
+  temp_limit_c: 85
+limits:
+  max_body_bytes: 16384
+  max_header_bytes: 4096
+  connection_timeout_s: 10
+  max_conns_per_ip: 20
+  reboot_duration_s: 8
+  state_ttl_s: 3600
+  max_tracked_ips: 256

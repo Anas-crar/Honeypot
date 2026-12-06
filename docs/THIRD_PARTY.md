@@ -37,5 +37,6 @@ Pinned versions, licences and usage across TRAPSIG.
 | Component | Pinned Version | Licence | Used In |
 | --- | --- | --- | --- |
 | `python:3.13-slim` container base | `3.13` | PSF License | `devices/_template`, `devices/ip-camera` |
-| `PyYAML` | `6.0.4` | MIT | `devices/_template`, `devices/ip-camera` |
-| `Pillow` | `13.0.0` | MIT-CMU | `devices/ip-camera` live timestamped JPEG generation |
+| `PyYAML` | `6.0.4` | MIT | `devices/_template`, `devices/ip-camera`, `devices/dvr-recorder`, `devices/industrial-plc`, `devices/edge-server` |
+| `Pillow` | `13.0.0` | MIT-CMU | `devices/ip-camera`, `devices/dvr-recorder` live timestamped JPEG generation |
+| `cowrie` (PyPI) | `3.1.3` | BSD-3-Clause | `devices/dvr-recorder` (Telnet `23/tcp`), `devices/edge-server` (SSH `22/tcp`) |

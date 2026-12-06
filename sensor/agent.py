@@ -12,6 +12,7 @@ import signal
 import ssl
 import subprocess
 import sys
+import tarfile
 import time
 import urllib.error
 import urllib.request
@@ -230,6 +231,36 @@ def stop_device_container() -> None:
         settings_file.unlink()
 
 
+def ensure_device_image(cfg: dict[str, Any], device_id: str, hb_payload: dict[str, Any]) -> None:
+    """Download and build missing trapsig/<device_id>:latest dynamically when swapping devices."""
+    tag = f"trapsig/{device_id}:latest"
+    chk = run_cmd(["docker", "image", "inspect", tag], check=False)
+    if chk.returncode == 0:
+        return
+
+    try:
+        post_heartbeat(cfg, {**hb_payload, "running_device": None, "device_status": "building"})
+    except Exception:
+        pass
+
+    dev_dir = Path("/opt/trapsig/devices") / device_id
+    tmp_tar = Path("/tmp") / f"{device_id}.tar.gz"
+    url = cfg["central_url"].rstrip("/") + f"/install/devices/{device_id}.tar.gz"
+    ctx = ssl.create_default_context(cafile=cfg["ca_crt"])
+    req = urllib.request.Request(url, method="GET")
+    with urllib.request.urlopen(req, context=ctx, timeout=30) as resp:
+        tmp_tar.write_bytes(resp.read())
+
+    if dev_dir.exists():
+        shutil.rmtree(dev_dir)
+    dev_dir.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(tmp_tar, mode="r:gz") as tar:
+        tar.extractall(dev_dir, filter="data")
+    tmp_tar.unlink(missing_ok=True)
+
+    run_cmd(["docker", "build", "-t", tag, "-f", str(dev_dir / "service" / "Dockerfile"), str(dev_dir)])
+
+
 def post_heartbeat(cfg: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
     url = cfg["central_url"].rstrip("/") + "/api/sensors/heartbeat"
     ctx = ssl.create_default_context(cafile=cfg["ca_crt"])
@@ -297,12 +328,18 @@ def main() -> int:
             if desired and settings and lab_ip:
                 want_digest = settings_digest(desired, lab_ip, lab_mac, settings)
                 if cur_dev != desired or cur_status != "running" or want_digest != applied_digest:
+                    if cur_dev and cur_dev != desired:
+                        stop_device_container()
+                    ensure_device_image(cfg, desired, hb_payload)
                     start_device_container(sensor_id, desired, lab_ip, lab_mac, iface, settings)
                     applied_digest = want_digest
             elif not desired and cur_dev is not None:
                 stop_device_container()
                 applied_digest = ""
-        except (urllib.error.URLError, TimeoutError, subprocess.CalledProcessError, OSError) as exc:
+        except subprocess.CalledProcessError as exc:
+            err_tail = (exc.stderr or "").strip().splitlines()[-3:]
+            print(f"Heartbeat/reconcile error: {exc} | {' '.join(err_tail)}", file=sys.stderr)
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
             print(f"Heartbeat/reconcile error: {exc}", file=sys.stderr)
         time.sleep(2.5)
     return 0

@@ -12,6 +12,26 @@ interface SettingsDraft {
   password: string;
 }
 
+function compatibilityReason(sensor: SensorInfo, dev?: DeviceCatalogItem): string | null {
+  if (!dev?.requirements) return null;
+  const arches = dev.requirements.arches || [];
+  if (arches.length > 0 && sensor.arch && sensor.arch !== "unknown" && !arches.includes(sensor.arch)) {
+    return `Requires ${arches.join("/")} (sensor is ${sensor.arch})`;
+  }
+  const minMem = dev.requirements.min_memory_mb || 0;
+  if (minMem > 0 && sensor.memory_total_mb > 0 && sensor.memory_total_mb < minMem) {
+    return `Needs ${minMem} MB RAM (sensor has ${sensor.memory_total_mb} MB)`;
+  }
+  return null;
+}
+
+function transitionBadge(info: SensorInfo): { label: string; cls: string } {
+  if (info.device_status === "building") return { label: "building image", cls: "warn" };
+  if (info.desired_device && info.running_device !== info.desired_device) return { label: "switching", cls: "warn" };
+  if (!info.desired_device && info.running_device) return { label: "stopping", cls: "warn" };
+  return { label: info.device_status, cls: info.device_status === "running" ? "ok" : "neutral" };
+}
+
 export default function HoneypotsPage() {
   const [sensors, setSensors] = useState<SensorInfo[]>([]);
   const [devices, setDevices] = useState<DeviceCatalogItem[]>([]);
@@ -74,6 +94,8 @@ export default function HoneypotsPage() {
   }
 
   async function assignDevice(sensorId: string, deviceId: string | null) {
+    const label = deviceId ? `run ${deviceId} on ${sensorId}` : `stop the active device on ${sensorId}`;
+    if (!window.confirm(`Confirm: ${label}?`)) return;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -84,11 +106,38 @@ export default function HoneypotsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ device_id: deviceId, overrides: info?.overrides || {} }),
       });
-      if (!res.ok) throw new Error(`Assign failed (${res.status})`);
-      setNotice(deviceId ? `Assigned ${deviceId} to ${sensorId}.` : `Stopped device on ${sensorId}.`);
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.detail || `Assign failed (${res.status})`);
+      }
+      setNotice(
+        deviceId
+          ? `Requested ${deviceId} on ${sensorId}. Waiting for sensor confirmation...`
+          : `Stopping device on ${sensorId}.`,
+      );
       await refreshSensors();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to assign device");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function applyDemoSet() {
+    if (!window.confirm("Apply the 4-device default demo set (ip-camera, dvr-recorder, industrial-plc, edge-server)?")) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/demo-set", { method: "POST" });
+      if (!res.ok) throw new Error(`Demo set failed (${res.status})`);
+      const data = await res.json();
+      const count = Object.keys(data.assigned || {}).length;
+      const skippedCount = Object.keys(data.skipped || {}).length;
+      setNotice(`Applied demo set to ${count} sensor(s)${skippedCount ? ` (${skippedCount} not joined/skipped)` : ""}.`);
+      await refreshSensors();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to apply demo set");
     } finally {
       setBusy(false);
     }
@@ -135,6 +184,7 @@ export default function HoneypotsPage() {
   }
 
   const byId = Object.fromEntries(sensors.map((s) => [s.sensor_id, s]));
+  const devById = Object.fromEntries(devices.map((d) => [d.id, d]));
   const defaultDeviceId = devices[0]?.id || "ip-camera";
 
   return (
@@ -143,9 +193,12 @@ export default function HoneypotsPage() {
         <div>
           <p className="eyebrow">Operations &middot; Honeypots</p>
           <h2>Sensors &amp; Active Devices</h2>
-          <p className="lede">Four sensors run one device each at a time. Assign a device or override hostname, serial, and credentials.</p>
+          <p className="lede">Four sensors run one device each at a time. Assign a device, swap roles, or apply the default demo set.</p>
         </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <button type="button" disabled={busy || sensors.length === 0} onClick={applyDemoSet}>
+            Apply Demo Set
+          </button>
           <select aria-label="Sensor slot" value={newSlot} onChange={(e) => setNewSlot(e.target.value)}>
             {SLOTS.map((s) => (
               <option key={s} value={s}>{s}</option>
@@ -183,6 +236,8 @@ export default function HoneypotsPage() {
         {SLOTS.map((slot) => {
           const info = byId[slot];
           const selectedDev = assignChoice[slot] ?? info?.desired_device ?? defaultDeviceId;
+          const incompat = info ? compatibilityReason(info, devById[selectedDev]) : null;
+          const stateBadge = info ? transitionBadge(info) : null;
           const draft = drafts[slot];
           return (
             <div className="sensor-card" key={slot}>
@@ -204,7 +259,10 @@ export default function HoneypotsPage() {
                     <dt>Arch</dt><dd>{info.arch}</dd>
                     <dt>Desired</dt><dd>{info.desired_device || "none"}</dd>
                     <dt>Running</dt><dd>{info.running_device || "none"}</dd>
-                    <dt>Status</dt><dd>{info.device_status}</dd>
+                    <dt>Status</dt>
+                    <dd>
+                      <span className={`badge ${stateBadge?.cls}`}>{stateBadge?.label}</span>
+                    </dd>
                     <dt>Memory</dt><dd>{info.memory_used_mb} / {info.memory_total_mb} MB</dd>
                   </dl>
                   <div style={{ display: "flex", gap: 6, marginTop: 12, flexWrap: "wrap" }}>
@@ -217,13 +275,23 @@ export default function HoneypotsPage() {
                       {devices.length === 0 ? (
                         <option value="ip-camera">ip-camera</option>
                       ) : (
-                        devices.map((d) => (
-                          <option key={d.id} value={d.id}>{d.id} ({d.model})</option>
-                        ))
+                        devices.map((d) => {
+                          const reason = compatibilityReason(info, d);
+                          return (
+                            <option key={d.id} value={d.id} disabled={Boolean(reason)}>
+                              {d.id} ({d.model}){reason ? ` - ${reason}` : ""}
+                            </option>
+                          );
+                        })
                       )}
                     </select>
-                    <button type="button" disabled={busy} onClick={() => assignDevice(slot, selectedDev)}>
-                      Assign
+                    <button
+                      type="button"
+                      disabled={busy || Boolean(incompat)}
+                      title={incompat || "Confirm and run selected device on this sensor"}
+                      onClick={() => assignDevice(slot, selectedDev)}
+                    >
+                      Run on {slot}
                     </button>
                     {info.desired_device && (
                       <button type="button" className="warn" disabled={busy} onClick={() => assignDevice(slot, null)}>
@@ -234,6 +302,7 @@ export default function HoneypotsPage() {
                       {editingSlot === slot ? "Close" : "Settings"}
                     </button>
                   </div>
+                  {incompat && <p className="muted" style={{ marginTop: 6, color: "#ef5362" }}>{incompat}</p>}
                   {editingSlot === slot && draft && (
                     <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid var(--border)", display: "grid", gap: 8 }}>
                       <input
@@ -266,9 +335,7 @@ export default function HoneypotsPage() {
               ) : (
                 <div style={{ display: "grid", gap: 10 }}>
                   <p className="muted">
-                    {slot === "pi" || slot === "vm-a"
-                      ? `Sensor ${slot} is not joined yet.`
-                      : `Sensor ${slot} is ready to join when provisioned.`}
+                    Sensor {slot} is ready to join when provisioned.
                   </p>
                   <button type="button" disabled={busy} onClick={() => createJoinCode(slot)}>
                     Generate Join Command

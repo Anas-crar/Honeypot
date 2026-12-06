@@ -147,3 +147,23 @@ def test_join_heartbeat_auth_and_one_time_code(tmp_path: Path) -> None:
 
     stop_res = admin.post("/api/sensors/vm-a/assign", json={"device_id": None, "overrides": {}})
     assert stop_res.status_code == 200 and stop_res.json()["desired_device"] is None
+
+    # 9. Demo set applies across joined sensors and skips unjoined ones cleanly.
+    for slot, arch_name in (("vm-b", "amd64"), ("vm-c", "amd64")):
+        c = admin.post("/api/join-codes", json={"sensor_id": slot, "central_lab_ip": "10.113.137.221"}).json()["code"]
+        sensor.post("/api/sensors/join", json={"code": c, "arch": arch_name, "lab_ip": "10.113.137.91"})
+
+    demo = admin.post("/api/demo-set")
+    assert demo.status_code == 200
+    assert demo.json()["assigned"] == {
+        "pi": "ip-camera",
+        "vm-a": "dvr-recorder",
+        "vm-b": "industrial-plc",
+        "vm-c": "edge-server",
+    }
+
+    # Compatibility check blocks incompatible arch/RAM on assign.
+    store.sensors["vm-b"]["memory_total_mb"] = 128
+    incompat = admin.post("/api/sensors/vm-b/assign", json={"device_id": "dvr-recorder", "overrides": {}})
+    assert incompat.status_code == 400
+    assert "512 MB" in incompat.json()["detail"]

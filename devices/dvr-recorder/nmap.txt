@@ -1,0 +1,9 @@
+# Service & Port Verification (`dvr-recorder`)
+
+## Live Protocol Probes Observed (`vm-a` / `amd64`, Lab IP `10.113.137.113`)
+- `23/tcp` (`telnet`, Cowrie `3.1.3`): `b'\xff\xfd\x1flogin: '`
+- `80/tcp` (`http`): `HTTP/1.1 200 OK`, `Server: lighttpd/1.4.67`, logged `http_request` to Central Elasticsearch (`sensor_id=vm-a`, `device_id=dvr-recorder`).
+- `554/tcp` (`rtsp`): `RTSP/1.0 200 OK`, `Server: HV-1608N-RTSP/1.0`, `Public: OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN`, logged `rtsp` `read` to Central Elasticsearch.
+
+## Nmap Output Status
+Owner confirmed all Stage 3 checks passed after rebuilding `dvr-recorder` with `cowrie==3.1.3`. Raw `nmap -sV -sC` text for `dvr-recorder` (`10.113.137.113`) was not pasted into chat yet and can be appended verbatim when captured.

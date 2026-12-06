@@ -1,0 +1,46 @@
+id: dvr-recorder
+name: Network Video Recorder
+vendor: Helios Security
+model: HV-1608N
+firmware: 4.1.8-b205
+serial: HV1608-44902
+hostname: hv1608-nvr
+requirements:
+  arches:
+    - amd64
+    - arm64
+  min_memory_mb: 512
+services:
+  - name: telnet
+    transport: tcp
+    port: 23
+  - name: http
+    transport: tcp
+    port: 80
+  - name: rtsp
+    transport: tcp
+    port: 554
+credentials:
+  username: admin
+  password: nvr2026
+dvr:
+  channels: 16
+  retention_days: 30
+  recording_mode: continuous
+  storage_tb: 8
+  ntp_server: time.helios.local
+cowrie:
+  ssh_enabled: false
+  telnet_enabled: true
+  telnet_port: 23
+  kernel_version: 5.10.168-helios
+  kernel_build: "#1 SMP Sat Jan 18 11:20:04 UTC 2025"
+  arch: armv7l
+limits:
+  max_body_bytes: 16384
+  max_header_bytes: 4096
+  connection_timeout_s: 10
+  max_conns_per_ip: 20
+  reboot_duration_s: 8
+  state_ttl_s: 3600
+  max_tracked_ips: 256

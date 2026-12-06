@@ -1,0 +1,9 @@
+# Service & Port Verification (`edge-server`)
+
+## Live Protocol Probes Observed (`vm-c` / `amd64`, Lab IP `10.113.137.201`)
+- `22/tcp` (`ssh`, Cowrie `3.1.3`): `b'SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3\r\n'`
+- `6379/tcp` (`redis`): `+PONG\r\n` (`PING`, `INFO`, `QUIT`), logged `redis` `connect`/`command`/`read`/`disconnect` to Central Elasticsearch (`sensor_id=vm-c`, `device_id=edge-server`).
+- `80/tcp` (`http`): `HTTP/1.1 200 OK`, `Server: lighttpd/1.4.67`, logged `http_request` to Central Elasticsearch.
+
+## Nmap Output Status
+Owner confirmed all Stage 3 checks passed after rebuilding `edge-server` with `cowrie==3.1.3`. Raw `nmap -sV -sC` text for `edge-server` (`10.113.137.201`) was not pasted into chat yet and can be appended verbatim when captured.
