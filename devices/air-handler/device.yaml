@@ -1,0 +1,46 @@
+id: air-handler
+name: Air Handling Unit
+vendor: Northwind HVAC
+model: NW-AHU30
+firmware: 3.1.4
+serial: NWAH-61904
+hostname: ahu-roof-01
+area: ot
+supported_actions:
+  - observe
+  - tarpit
+  - deny_auth
+  - read_only
+  - quarantine
+requirements:
+  arches:
+    - amd64
+    - arm64
+  min_memory_mb: 128
+services:
+  - name: bacnet
+    transport: udp
+    port: 47808
+  - name: http
+    transport: tcp
+    port: 80
+credentials:
+  username: hvacop
+  password: nwahu30ctl
+hvac:
+  device_instance: 3001
+  supply_temp_c: 18.5
+  setpoint_c: 21.0
+  fan_speed_pct: 65
+  damper_pct: 40
+  unit_mode: AUTO
+limits:
+  max_body_bytes: 16384
+  max_header_bytes: 4096
+  connection_timeout_s: 10
+  max_conns_per_ip: 20
+  reboot_duration_s: 8
+  state_ttl_s: 3600
+  max_tracked_ips: 256
+  udp_max_pps: 15
+  udp_max_reply_bytes: 1024

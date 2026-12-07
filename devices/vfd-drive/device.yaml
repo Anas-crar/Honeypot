@@ -1,0 +1,43 @@
+id: vfd-drive
+name: Variable Frequency Drive
+vendor: Kestrel Drives
+model: KD-V500
+firmware: 5.1.0
+serial: KDV5-88214
+hostname: vfd-pump-01
+area: ot
+supported_actions:
+  - observe
+  - tarpit
+  - deny_auth
+  - read_only
+  - quarantine
+requirements:
+  arches:
+    - amd64
+    - arm64
+  min_memory_mb: 128
+services:
+  - name: enip
+    transport: tcp
+    port: 44818
+  - name: http
+    transport: tcp
+    port: 80
+credentials:
+  username: tech
+  password: kdv500drv
+drive:
+  freq_hz: 500
+  max_freq_hz: 600
+  accel_s: 12
+  run_state: RUNNING
+  dc_bus_v: 678
+limits:
+  max_body_bytes: 16384
+  max_header_bytes: 4096
+  connection_timeout_s: 10
+  max_conns_per_ip: 20
+  reboot_duration_s: 8
+  state_ttl_s: 3600
+  max_tracked_ips: 256

@@ -1,0 +1,47 @@
+id: building-controller
+name: Smart Building Controller
+vendor: Strata Building Systems
+model: SB-BC400
+firmware: 2.4.0
+serial: SBBC-50911
+hostname: bms-ctrl-01
+area: ot
+supported_actions:
+  - observe
+  - tarpit
+  - deny_auth
+  - read_only
+  - quarantine
+requirements:
+  arches:
+    - amd64
+    - arm64
+  min_memory_mb: 128
+services:
+  - name: coap
+    transport: udp
+    port: 5683
+  - name: modbus
+    transport: tcp
+    port: 502
+  - name: http
+    transport: tcp
+    port: 80
+credentials:
+  username: facility
+  password: sbbc400bms
+bms:
+  zone_temp_c: 22.0
+  lighting_pct: 80
+  hvac_enable: true
+  chiller_lock: false
+limits:
+  max_body_bytes: 16384
+  max_header_bytes: 4096
+  connection_timeout_s: 10
+  max_conns_per_ip: 20
+  reboot_duration_s: 8
+  state_ttl_s: 3600
+  max_tracked_ips: 256
+  udp_max_pps: 15
+  udp_max_reply_bytes: 1024

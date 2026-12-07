@@ -145,6 +145,32 @@ class ConnectionLimiter:
             self._counts[ip] = current - 1
 
 
+class UdpRateLimiter:
+    """Cap UDP reply rate per source IP and enforce maximum reply payload size."""
+
+    def __init__(self, max_pps_per_ip: int = 15, max_reply_bytes: int = 1024, max_ips: int = 512) -> None:
+        self.max_pps_per_ip = max(1, int(max_pps_per_ip))
+        self.max_reply_bytes = max(64, int(max_reply_bytes))
+        self.max_ips = max(16, int(max_ips))
+        self._windows: dict[str, list[float]] = {}
+
+    def allow(self, ip: str, now: float | None = None) -> bool:
+        ts = now if now is not None else time.monotonic()
+        if ip not in self._windows and len(self._windows) >= self.max_ips:
+            oldest = min(self._windows.items(), key=lambda item: item[1][-1] if item[1] else 0.0)[0]
+            self._windows.pop(oldest, None)
+        recent = [t for t in self._windows.get(ip, []) if (ts - t) < 1.0]
+        if len(recent) >= self.max_pps_per_ip:
+            self._windows[ip] = recent
+            return False
+        recent.append(ts)
+        self._windows[ip] = recent
+        return True
+
+    def cap_reply(self, payload: bytes) -> bytes:
+        return payload[: self.max_reply_bytes]
+
+
 @dataclass
 class BaseAttackerState:
     """Base fields common to per-IP isolated simulated device state."""

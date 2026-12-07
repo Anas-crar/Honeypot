@@ -1,0 +1,20 @@
+id: R23_ot_hmi_web_tamper
+name: Industrial or Building Web HMI Tampering
+description: Source modified process setpoints, tank alarms, drive parameters, or panel controls over HTTP.
+severity: high
+stage: manipulation
+mitre_id: T0836
+mitre_name: Modify Parameter
+mitre_tactic: Impair Process Control
+match:
+  filter:
+    device_id:
+      - s7-plc
+      - tank-gauge
+      - vfd-drive
+      - air-handler
+      - building-controller
+      - hmi-panel
+    protocol: http
+    event_type: write
+  min_events: 1

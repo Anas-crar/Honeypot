@@ -1,0 +1,41 @@
+# Nmap & Port Verification Output (`s7-plc`)
+
+## Raspberry Pi (`pi` / `arm64`, Lab IP `10.113.137.120`, scanned from `vm-a`)
+
+```text
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 08:37 UTC
+Nmap scan report for 10.113.137.120
+Host is up (0.010s latency).
+Not shown: 65533 closed tcp ports (conn-refused)
+PORT    STATE SERVICE
+80/tcp  open  http
+102/tcp open  iso-tsap
+
+Nmap done: 1 IP address (1 host up) scanned in 25.67 seconds
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 08:38 UTC
+Nmap scan report for 10.113.137.120
+Host is up (0.026s latency).
+
+PORT    STATE SERVICE   VERSION
+80/tcp  open  http      Vektor-Embedded-Web/4.2
+|_http-server-header: Vektor-Embedded-Web/4.2
+|_http-title: Vektor Controls VK-S740 - Engineering Login
+102/tcp open  iso-tsap?
+|_s7-info: ERROR: Script execution failed (use -d to debug)
+```
+
+```text
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 08:40 UTC
+Nmap scan report for 10.113.137.120
+Host is up (0.014s latency).
+
+PORT    STATE SERVICE VERSION
+161/udp open  snmp    SNMPv1 server (public)
+MAC Address: 02:BE:77:DC:A1:C4 (Unknown)
+Service Info: Host: plc-s7-01
+```
+
+### Service Notes
+- Only the three declared `device.yaml` ports are open (`80/tcp`, `102/tcp`, `161/udp`).
+- `102/tcp` displays `iso-tsap?` and `_s7-info: ERROR: Script execution failed`: the bounded S7 responder implements COTP CR/CC, Setup Communication (`0xF0`), Read Var (`0x04`), Write Var (`0x05`), and CPU STOP (`0x29`), rather than Siemens proprietary SZL diagnostic Userdata frames expected by Nmap's `s7-info.nse`.
+- `161/udp` identifies as `SNMPv1 server (public)` reporting host `plc-s7-01` and custom enterprise OID text.

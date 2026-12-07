@@ -1,0 +1,13 @@
+id: R24_vnc_remote_auth_probe
+name: VNC Operator Panel Authentication Probe
+description: Source attempted VNC authentication against an operator panel or engineering terminal.
+severity: medium
+stage: credentials
+mitre_id: T1110
+mitre_name: Brute Force
+mitre_tactic: Credential Access
+match:
+  filter:
+    protocol: vnc
+    event_type: auth_attempt
+  min_events: 1

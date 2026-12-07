@@ -1,0 +1,42 @@
+id: hmi-panel
+name: Operator HMI Panel
+vendor: Alder Automation
+model: AA-HMI70
+firmware: 2.1.6
+serial: AAHM-19305
+hostname: hmi-floor-01
+area: ot
+supported_actions:
+  - observe
+  - tarpit
+  - deny_auth
+  - read_only
+  - quarantine
+requirements:
+  arches:
+    - amd64
+    - arm64
+  min_memory_mb: 128
+services:
+  - name: vnc
+    transport: tcp
+    port: 5900
+  - name: http
+    transport: tcp
+    port: 80
+credentials:
+  username: hmiadmin
+  password: aahmi70op
+hmi:
+  active_screen: MAIN_MIXER
+  batch_target_kg: 500
+  alarm_ack: false
+  interlock_bypass: false
+limits:
+  max_body_bytes: 16384
+  max_header_bytes: 4096
+  connection_timeout_s: 10
+  max_conns_per_ip: 20
+  reboot_duration_s: 8
+  state_ttl_s: 3600
+  max_tracked_ips: 256

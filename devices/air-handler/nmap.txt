@@ -1,0 +1,24 @@
+# Nmap & Port Verification Output (`air-handler`)
+
+## Sensor VM C (`vm-c` / `amd64`, Lab IP `10.113.137.201`, scanned from `pi`)
+
+```text
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 14:36 IST
+Nmap scan report for 10.113.137.201
+Host is up (0.021s latency).
+Not shown: 65534 closed tcp ports (conn-refused)
+PORT   STATE SERVICE
+80/tcp open  http
+
+Nmap done: 1 IP address (1 host up) scanned in 11.53 seconds
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 14:36 IST
+Nmap scan report for 10.113.137.201
+Host is up (0.011s latency).
+
+PORT   STATE SERVICE VERSION
+80/tcp open  http    Northwind-HVAC/3.1
+|_http-server-header: Northwind-HVAC/3.1
+|_http-title: Northwind HVAC NW-AHU30 - HVAC Login
+```
+
+*(UDP port `47808/udp` scan pending — SSH session closed before `sudo nmap -sU -sV -p 47808` completed.)*

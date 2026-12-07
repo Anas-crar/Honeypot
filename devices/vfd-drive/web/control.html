@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>{{VENDOR}} {{MODEL}} - Parameters</title>
+  <style>
+    body { margin: 0; font-family: Arial, sans-serif; background: #14191f; color: #e2e8f0; padding: 24px; }
+    .wrap { max-width: 880px; margin: 0 auto; background: #1d242d; border: 1px solid #303c4a; padding: 20px; }
+    header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #303c4a; padding-bottom: 12px; margin-bottom: 12px; }
+    h1 { margin: 0; font-size: 18px; }
+    .sub { color: #94a3b8; font-size: 12px; }
+    nav { display: flex; gap: 14px; border-bottom: 1px solid #303c4a; padding-bottom: 10px; margin-bottom: 16px; }
+    nav a { color: #94a3b8; text-decoration: none; font-size: 13px; padding: 4px 8px; }
+    nav a.active { color: #fff; background: #2563eb; }
+    label { display: block; margin-bottom: 12px; font-size: 13px; color: #cbd5e1; }
+    input, select { width: 260px; display: block; margin-top: 4px; padding: 7px; background: #0f141a; color: #f8fafc; border: 1px solid #3b4754; }
+    button { padding: 8px 16px; background: #2563eb; color: #fff; border: 0; font-weight: bold; cursor: pointer; }
+    .ok { margin-bottom: 14px; padding: 9px; background: #133524; border: 1px solid #166534; color: #bbf7d0; font-size: 12px; }
+    a.logout { color: #93c5fd; text-decoration: none; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>{{VENDOR}} {{MODEL}} &mdash; Parameters</h1>
+        <span class="sub">Host: {{HOSTNAME}} &middot; Serial: {{SERIAL}}</span>
+      </div>
+      <a class="logout" href="/logout">Sign Out</a>
+    </header>
+    <nav>
+      <a href="/status">Drive Status</a>
+      <a href="/control" class="active">Parameters</a>
+      <a href="/system">System</a>
+    </nav>
+    {{NOTICE_BLOCK}}
+    <form method="post" action="/control">
+      <label>Run State
+        <select name="run_state">
+          <option value="RUNNING" {{STATE_RUN}}>RUNNING</option>
+          <option value="STOPPED" {{STATE_STOP}}>STOPPED</option>
+        </select>
+      </label>
+      <label>Frequency Reference (0.1 Hz units, e.g. 500 = 50.0 Hz)<input name="freq_hz" type="number" min="0" max="1200" value="{{FREQ_RAW}}" /></label>
+      <label>Acceleration Ramp (s)<input name="accel_s" type="number" min="1" max="300" value="{{ACCEL_S}}" /></label>
+      <button type="submit">Write Drive Parameters</button>
+    </form>
+  </div>
+</body>
+</html>

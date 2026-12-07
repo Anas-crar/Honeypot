@@ -1,0 +1,19 @@
+id: R22_ics_ot_control_write
+name: ICS or Building Control Write
+description: Source issued a state-changing write over S7, ATG, EtherNet/IP, BACnet, CoAP, or SNMP.
+severity: critical
+stage: manipulation
+mitre_id: T0855
+mitre_name: Unauthorized Command Message
+mitre_tactic: Impair Process Control
+match:
+  filter:
+    protocol:
+      - s7
+      - atg
+      - enip
+      - bacnet
+      - coap
+      - snmp
+    event_type: write
+  min_events: 1

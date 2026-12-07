@@ -18,6 +18,8 @@ HTTP_WRITE_PATHS = frozenset({
     "/storage",
     "/registers",
     "/datastore",
+    "/control",
+    "/config",
     "/system",
     "/system/upload",
     "/system/reboot",

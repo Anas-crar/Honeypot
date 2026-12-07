@@ -1,0 +1,19 @@
+id: R21_ics_ot_protocol_discovery
+name: ICS or Building Protocol Polling
+description: Repeated read or discovery queries across S7, ATG, EtherNet/IP, BACnet, CoAP, or SNMP.
+severity: medium
+stage: recon
+mitre_id: T0801
+mitre_name: Monitor Process State
+mitre_tactic: Collection
+match:
+  filter:
+    protocol:
+      - s7
+      - atg
+      - enip
+      - bacnet
+      - coap
+      - snmp
+    event_type: read
+  min_events: 2

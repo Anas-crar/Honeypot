@@ -148,3 +148,77 @@ def test_demo_reports_timeout_honestly_and_compares_before_after(
     out = capsys.readouterr().out
     assert "BEFORE vs AFTER COMPARISON" in out
     assert "Changed step(s): 1/1" in out
+
+
+@pytest.mark.asyncio
+async def test_building_attack_scenario_and_read_only_adaptation(tmp_path: Path) -> None:
+    import asyncio
+    import yaml
+
+    import scenarios as sc
+
+    bms_dir = SIM_DIR.parent / "devices" / "building-controller"
+    sys.path.insert(0, str(SIM_DIR.parent / "devices"))
+    sys.path.insert(0, str(bms_dir / "service"))
+    from _shared.action_policy import ActionPolicyStore  # noqa: E402
+    from _shared.device_base import EventLogger, load_settings  # noqa: E402
+    from app import BuildingControllerDevice  # noqa: E402
+
+    settings_path = tmp_path / "device.yaml"
+    settings = load_settings(bms_dir / "device.yaml")
+    settings_path.write_text(yaml.safe_dump(settings), encoding="utf-8")
+
+    policy_file = tmp_path / "actions.json"
+    policy = ActionPolicyStore(policy_path=policy_file)
+    logger = EventLogger(
+        tmp_path / "events.jsonl",
+        sensor_id="vm-b",
+        device_id="building-controller",
+        device_ip="127.0.0.1",
+    )
+    device = BuildingControllerDevice(
+        settings,
+        logger,
+        http_port_override=0,
+        coap_port_override=0,
+        modbus_port_override=0,
+        settings_path=settings_path,
+        action_policy=policy,
+    )
+    await device.start("127.0.0.1")
+    try:
+        target = {
+            "sensor_id": "vm-b",
+            "device_id": "building-controller",
+            "lab_ip": "127.0.0.1",
+            "status": "running",
+            "ports": [
+                {"port": device.coap_port, "protocol": "udp", "name": "coap"},
+                {"port": device.modbus_port, "protocol": "tcp", "name": "modbus"},
+                {"port": device.http_port, "protocol": "tcp", "name": "http"},
+            ],
+        }
+        before = await asyncio.to_thread(sc.run_building_attack, [target], None)
+        assert len(before) == 5
+        assert all(step["ok"] for step in before), before
+
+        policy_file.write_text(
+            json.dumps(
+                {
+                    "reset_nonce": 0,
+                    "actions": {
+                        "127.0.0.1": {
+                            "action": "read_only",
+                            "expires_at": "2099-01-01T00:00:00Z",
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        after = await asyncio.to_thread(sc.run_building_attack, [target], None)
+        assert len(after) == 5
+        assert after[0]["ok"] and after[1]["ok"] and after[2]["ok"]
+        assert not after[3]["ok"] and not after[4]["ok"]
+    finally:
+        await device.stop()

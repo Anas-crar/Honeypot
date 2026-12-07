@@ -1,0 +1,41 @@
+# Nmap & Port Verification Output (`vfd-drive`)
+
+## Raspberry Pi (`pi` / `arm64`, Lab IP `10.113.137.120`, scanned from `vm-a`)
+
+```text
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 09:03 UTC
+Nmap scan report for 10.113.137.120
+Host is up (0.0074s latency).
+Not shown: 65533 closed tcp ports (conn-refused)
+PORT      STATE SERVICE
+80/tcp    open  http
+44818/tcp open  EtherNetIP-2
+
+Nmap done: 1 IP address (1 host up) scanned in 24.57 seconds
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 09:03 UTC
+Nmap scan report for 10.113.137.120
+Host is up (0.012s latency).
+
+PORT      STATE SERVICE       VERSION
+80/tcp    open  http          Kestrel-DriveWeb/5.1
+|_http-server-header: Kestrel-DriveWeb/5.1
+|_http-title: Kestrel Drives KD-V500 - Drive Login
+44818/tcp open  EtherNet-IP-2
+| fingerprint-strings:
+|   TLSSessionReq:
+|_    rando
+| enip-info:
+|   type: AC Drive Device (2)
+|   vendor: Reserved (1281)
+|   productName: Kestrel Drives KD-V500
+|   serialNumber: 0x00088214
+|   productCode: 500
+|   revision: 5.1
+|   status: 0x0030
+|   state: 0x03
+|_  deviceIp: 10.113.137.120
+```
+
+### Service Notes
+- Only the two declared `device.yaml` ports are open (`80/tcp`, `44818/tcp`).
+- `44818/tcp` responds cleanly to Nmap's `enip-info.nse` (`ListIdentity`) as `AC Drive Device (2)` with product name `Kestrel Drives KD-V500`, product code `500`, revision `5.1`, serial `0x00088214`, operational state `0x03`, and matching lab IP `10.113.137.120`.

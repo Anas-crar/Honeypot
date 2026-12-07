@@ -1,6 +1,6 @@
 # TRAPSIG Progress
 
-**Current Stage:** Stage 6 complete; ready for Stage 7 planning
+**Current Stage:** Stage 7 complete; ready for Stage 8 planning
 
 ## Stage Status
 - **Stage 0:** Done (`8384370`). Hardware/network proof recorded in [DECISIONS.md](DECISIONS.md).
@@ -10,6 +10,6 @@
 - **Stage 4:** Done (`b2171ed`). Direct Filebeat ingest (Logstash removed, Central VM shrunk to 3 GB), 20 YAML rules, session detection, Investigate/Overview/Settings UI, and simulator CLI.
 - **Stage 5 (`demo-1`):** Done (`208942c`). Contextual bandit learner (`Beta` Thompson Sampling), documented reward formula (`docs/REWARD_FORMULA.md`), per-IP enforcement (`observe`, `tarpit`, `deny_auth`, `read_only`, `quarantine`), sensor heartbeat confirmations, `Adaptive Defence` UI, `DEMO.md`, and `trapsig_sim.py demo` verified **3× in a row from reset state on hardware**.
 - **Stage 6:** Done. Supervised `LogisticRegression` classifier (`ml/`) with top contributing features, benign-only `IsolationForest` anomaly detector (`anomaly/`) emitting low-severity `"unusual behaviour"` when alone, combined engine agreement (`rules + ml + anomaly`), one-command trainer (`python -m detection.train`) with stratified whole-run split + promotion gate + [MODEL_REPORT.md](MODEL_REPORT.md), rules-only fallback verified when `/var/lib/trapsig/models` is removed, and `demo-1` (`plc-tamper`) re-verified on hardware.
-- **Stage 7:** Not started
+- **Stage 7:** Done. Skipped live Conpot container build (approved in [DECISIONS.md](DECISIONS.md)); built `s7-plc`, `tank-gauge`, `vfd-drive`, `air-handler`, `building-controller`, and `hmi-panel` on `_shared/` + `SharedHttpDevice`, added `UdpRateLimiter`, `building-attack` scenario, and rules `R21`–`R24`. Local tests (`71 passed`) and owner hardware verification recorded in [DECISIONS.md](DECISIONS.md).
 - **Stage 8:** Not started
 - **Stage 9:** Not started

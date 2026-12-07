@@ -300,6 +300,31 @@ RULE_CASES: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {
         ],
         [_ev(offset_s=0, device_id="edge-server", protocol="redis", dst_port=6379, event_type="read", command="INFO")],
     ),
+    "R21_ics_ot_protocol_discovery": (
+        [
+            _ev(offset_s=0, device_id="building-controller", protocol="coap", dst_port=5683, event_type="read", command="GET /.well-known/core"),
+            _ev(offset_s=1, device_id="building-controller", protocol="coap", dst_port=5683, event_type="read", command="GET /status"),
+        ],
+        [_ev(offset_s=0, device_id="building-controller", protocol="coap", dst_port=5683, event_type="read", command="GET /status")],
+    ),
+    "R22_ics_ot_control_write": (
+        [
+            _ev(offset_s=0, device_id="building-controller", protocol="coap", dst_port=5683, event_type="write", command="PUT /control"),
+        ],
+        [_ev(offset_s=0, device_id="building-controller", protocol="coap", dst_port=5683, event_type="read", command="GET /status")],
+    ),
+    "R23_ot_hmi_web_tamper": (
+        [
+            _ev(offset_s=0, device_id="s7-plc", protocol="http", dst_port=80, event_type="write", command="POST /control"),
+        ],
+        [_ev(offset_s=0, device_id="s7-plc", protocol="http", dst_port=80, event_type="read", command="GET /status")],
+    ),
+    "R24_vnc_remote_auth_probe": (
+        [
+            _ev(offset_s=0, device_id="hmi-panel", protocol="vnc", dst_port=5900, event_type="auth_attempt", command="VNC auth"),
+        ],
+        [_ev(offset_s=0, device_id="hmi-panel", protocol="vnc", dst_port=5900, event_type="connect", command="VNC connect")],
+    ),
 }
 
 

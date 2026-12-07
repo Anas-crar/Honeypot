@@ -1,0 +1,48 @@
+id: s7-plc
+name: Modular Automation PLC
+vendor: Vektor Controls
+model: VK-S740
+firmware: 4.2.1
+serial: VK74-30812
+hostname: plc-s7-01
+area: ot
+supported_actions:
+  - observe
+  - tarpit
+  - deny_auth
+  - read_only
+  - quarantine
+requirements:
+  arches:
+    - amd64
+    - arm64
+  min_memory_mb: 256
+services:
+  - name: s7
+    transport: tcp
+    port: 102
+  - name: snmp
+    transport: udp
+    port: 161
+  - name: http
+    transport: tcp
+    port: 80
+credentials:
+  username: engineer
+  password: vk740ctrl
+plc:
+  cpu_mode: RUN
+  db1_int_0: 1450
+  db1_int_1: 72
+  marker_0: true
+  snmp_community: public
+limits:
+  max_body_bytes: 16384
+  max_header_bytes: 4096
+  connection_timeout_s: 10
+  max_conns_per_ip: 20
+  reboot_duration_s: 8
+  state_ttl_s: 3600
+  max_tracked_ips: 256
+  udp_max_pps: 15
+  udp_max_reply_bytes: 1024

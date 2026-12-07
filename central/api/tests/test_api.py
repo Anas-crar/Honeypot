@@ -600,3 +600,31 @@ def test_elasticsearch_store_evaluate_adaptations_does_not_deadlock() -> None:
     sessions, dets = es_store.evaluate_detections()
     assert sessions == [] and dets == []
     assert es_store.evaluate_adaptations() == []
+
+
+def test_admin_devices_catalog_includes_all_stage7_devices(tmp_path: Path) -> None:
+    store = InMemoryStore(devices_dir=REPO_ROOT / "devices")
+    certs_dir = tmp_path / "certs"
+    ensure_ca_and_server_cert(certs_dir, ["10.113.137.221"])
+    admin = TestClient(create_admin_app(store=store, certs_dir=certs_dir))
+
+    resp = admin.get("/api/devices")
+    assert resp.status_code == 200
+    by_id = {d["id"]: d for d in resp.json()["devices"]}
+    expected = {
+        "ip-camera",
+        "dvr-recorder",
+        "industrial-plc",
+        "edge-server",
+        "s7-plc",
+        "tank-gauge",
+        "vfd-drive",
+        "air-handler",
+        "building-controller",
+        "hmi-panel",
+    }
+    assert expected.issubset(by_id.keys())
+    for dev_id in expected:
+        archs = by_id[dev_id]["requirements"]["arches"]
+        assert "amd64" in archs
+        assert "arm64" in archs

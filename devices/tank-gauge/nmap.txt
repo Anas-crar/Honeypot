@@ -1,0 +1,31 @@
+# Nmap & Port Verification Output (`tank-gauge`)
+
+## Sensor VM A (`vm-a` / `amd64`, Lab IP `10.113.137.113`, scanned from `pi`)
+
+```text
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 14:11 IST
+Nmap scan report for 10.113.137.113
+Host is up (0.028s latency).
+Not shown: 65533 closed tcp ports (conn-refused)
+PORT      STATE SERVICE
+80/tcp    open  http
+10001/tcp open  scp-config
+
+Nmap done: 1 IP address (1 host up) scanned in 10.87 seconds
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 14:11 IST
+Nmap scan report for 10.113.137.113
+Host is up (0.0075s latency).
+
+PORT      STATE SERVICE     VERSION
+80/tcp    open  http        Brimstone-ATG/2.8
+|_http-server-header: Brimstone-ATG/2.8
+|_http-title: Brimstone Metrology BM-TG200 - Tank Gauge Login
+10001/tcp open  scp-config?
+| fingerprint-strings:
+|   DNSVersionBindReqTCP, FourOhFourRequest, GetRequest, HTTPOptions, Help, JavaRMI, Kerberos, LANDesk-RC, LDAPBindReq, LDAPSearchReq, LPDString, NCP, NotesRPC, RPCCheck, RTSPRequest, SIPOptions, SMBProgNeg, SSLSessionReq, TLSSessionReq, TerminalServer, TerminalServerCookie, WMSRequest, X11Probe, ZendJavaBridge, giop, ms-sql-s, oracle-tns:
+|_    9999FF1B
+```
+
+### Service Notes
+- Only the two declared `device.yaml` ports are open (`80/tcp`, `10001/tcp`).
+- `10001/tcp` is labelled `scp-config?` by Nmap's default port-number table; its returned banner `9999FF1B` is the authentic ATG framing error response when a scanner sends non-`<SOH>I...` probes.

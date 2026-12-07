@@ -1,0 +1,59 @@
+id: tank-gauge
+name: Fuel Tank Gauge
+vendor: Brimstone Metrology
+model: BM-TG200
+firmware: 2.8.4
+serial: BMTG-44108
+hostname: atg-forecourt-01
+area: ot
+supported_actions:
+  - observe
+  - tarpit
+  - deny_auth
+  - read_only
+  - quarantine
+requirements:
+  arches:
+    - amd64
+    - arm64
+  min_memory_mb: 128
+services:
+  - name: atg
+    transport: tcp
+    port: 10001
+  - name: http
+    transport: tcp
+    port: 80
+credentials:
+  username: manager
+  password: tg200fuel
+tanks:
+  - id: 1
+    product: UNLEADED 87
+    volume_gal: 6420
+    ullage_gal: 3580
+    water_in: 0.1
+    temp_f: 61.4
+    high_alarm_pct: 90
+  - id: 2
+    product: DIESEL #2
+    volume_gal: 8110
+    ullage_gal: 3890
+    water_in: 0.0
+    temp_f: 59.8
+    high_alarm_pct: 90
+  - id: 3
+    product: PREMIUM 93
+    volume_gal: 4250
+    ullage_gal: 3750
+    water_in: 0.0
+    temp_f: 62.1
+    high_alarm_pct: 90
+limits:
+  max_body_bytes: 16384
+  max_header_bytes: 4096
+  connection_timeout_s: 10
+  max_conns_per_ip: 20
+  reboot_duration_s: 8
+  state_ttl_s: 3600
+  max_tracked_ips: 256
