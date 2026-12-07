@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { ApiBanner } from "@/components/ApiBanner";
 import type { DeviceCatalogItem, JoinCodeResult, SensorInfo } from "@/lib/types";
 
 const SLOTS = ["pi", "vm-a", "vm-b", "vm-c"];
@@ -42,6 +43,7 @@ export default function HoneypotsPage() {
   const [drafts, setDrafts] = useState<Record<string, SettingsDraft>>({});
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function refreshSensors() {
@@ -50,6 +52,7 @@ export default function HoneypotsPage() {
       if (!res.ok) throw new Error(`API returned ${res.status}`);
       const data = await res.json();
       setSensors(data.sensors || []);
+      setReady(true);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load sensors");
@@ -210,7 +213,7 @@ export default function HoneypotsPage() {
         </div>
       </div>
 
-      {error && <div className="error">{error}</div>}
+      <ApiBanner error={error} ready={ready} />
       {notice && (
         <div className="card" style={{ borderColor: "#2a6e59" }}>
           <div className="card-body" style={{ color: "#9ee8ce", padding: "9px 12px" }}>{notice}</div>

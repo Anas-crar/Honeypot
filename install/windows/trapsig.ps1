@@ -1,6 +1,6 @@
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("install", "add-sensor", "start", "stop", "status", "doctor", "uninstall")]
+    [ValidateSet("install", "update", "backup", "add-sensor", "start", "stop", "status", "doctor", "uninstall")]
     [string]$Action = "status",
     [string]$BaseVm = "stage0-test",
     [ValidateSet("vm-a", "vm-b", "vm-c")]
@@ -22,7 +22,23 @@ $SensorHostOnlyIps = @{
     "vm-c" = "192.168.56.13"
 }
 
-function Require-VBox {
+function function Sync-RepoToCentral([string]$SshIp) {
+    Write-Host "Syncing TRAPSIG repository to ${SshUser}@${SshIp} ..."
+    $tmpTar = Join-Path $env:TEMP "trapsig-sync.tar.gz"
+    Push-Location $RepoRoot
+    try {
+        if (Test-Path $tmpTar) { Remove-Item $tmpTar -Force }
+        tar --exclude=node_modules --exclude=.next --exclude=__pycache__ --exclude=.pytest_cache -czf $tmpTar central devices sensor install docs
+        if ($LASTEXITCODE -ne 0) { throw "Failed to pack repository archive." }
+        scp -o StrictHostKeyChecking=accept-new $tmpTar "${SshUser}@${SshIp}:~/trapsig-src.tar.gz"
+        if ($LASTEXITCODE -ne 0) { throw "Failed to upload repository to $CentralVm." }
+    } finally {
+        if (Test-Path $tmpTar) { Remove-Item $tmpTar -Force }
+        Pop-Location
+    }
+}
+
+Require-VBox {
     if (-not (Test-Path $VBox)) {
         throw "VirtualBox not found at $VBox. Install VirtualBox 7.2.x first."
     }
@@ -164,6 +180,22 @@ sudo systemctl disable --now avahi-daemon.socket avahi-daemon.service 2>/dev/nul
     }
 }
 
+function Sync-RepoToCentral([string]$SshIp) {
+    Write-Host "Syncing TRAPSIG repository to ${SshUser}@${SshIp} ..."
+    $tmpTar = Join-Path $env:TEMP "trapsig-sync.tar.gz"
+    Push-Location $RepoRoot
+    try {
+        if (Test-Path $tmpTar) { Remove-Item $tmpTar -Force }
+        tar --exclude=node_modules --exclude=.next --exclude=__pycache__ --exclude=.pytest_cache -czf $tmpTar central devices sensor install docs
+        if ($LASTEXITCODE -ne 0) { throw "Failed to pack repository archive." }
+        scp -o StrictHostKeyChecking=accept-new $tmpTar "${SshUser}@${SshIp}:~/trapsig-src.tar.gz"
+        if ($LASTEXITCODE -ne 0) { throw "Failed to upload repository to $CentralVm." }
+    } finally {
+        if (Test-Path $tmpTar) { Remove-Item $tmpTar -Force }
+        Pop-Location
+    }
+}
+
 Require-VBox
 
 switch ($Action) {
@@ -213,6 +245,30 @@ switch ($Action) {
             Provision-SensorVm $SensorId $JoinCommand
         }
     }
+    "update" {
+        Ensure-VmRunning $CentralVm 3072 2
+        $sshIp = Wait-ForSsh $CentralVm $CentralHostOnlyIp
+        Sync-RepoToCentral $sshIp
+        Write-Host "Updating TRAPSIG files and rebuilding changed containers (preserving /var/lib/trapsig and Elasticsearch data)..."
+        ssh -t "${SshUser}@${sshIp}" "sudo mkdir -p /opt/trapsig && sudo rm -rf /opt/trapsig/* && sudo tar -xzf ~/trapsig-src.tar.gz -C /opt/trapsig && rm -f ~/trapsig-src.tar.gz && sudo chown -R ${SshUser}:${SshUser} /opt/trapsig && find /opt/trapsig -name '*.sh' -exec sed -i 's/\r$//' {} + && find /opt/trapsig -name '*.sh' -exec chmod +x {} + && cd /opt/trapsig/central && sudo docker compose up -d --build"
+        if ($LASTEXITCODE -ne 0) { throw "Central update failed inside $CentralVm." }
+        Write-Host "Update complete. Dashboard: http://${CentralHostOnlyIp}:3000"
+    }
+    "backup" {
+        Ensure-VmRunning $CentralVm 3072 2
+        $sshIp = Wait-ForSsh $CentralVm $CentralHostOnlyIp
+        $backupDir = Join-Path $RepoRoot "backups"
+        New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
+        $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+        $localArchive = Join-Path $backupDir "trapsig-central-$stamp.tar.gz"
+        Write-Host "Backing up /var/lib/trapsig (settings, certs, models) from ${CentralVm}..."
+        ssh -t "${SshUser}@${sshIp}" "sudo tar -czf ~/trapsig-backup.tar.gz -C /var/lib trapsig && sudo chown ${SshUser}:${SshUser} ~/trapsig-backup.tar.gz"
+        if ($LASTEXITCODE -ne 0) { throw "Failed to create remote backup on $CentralVm." }
+        scp -o StrictHostKeyChecking=accept-new "${SshUser}@${sshIp}:~/trapsig-backup.tar.gz" $localArchive
+        if ($LASTEXITCODE -ne 0) { throw "Failed to copy backup archive to Main PC." }
+        ssh "${SshUser}@${sshIp}" "rm -f ~/trapsig-backup.tar.gz"
+        Write-Host "Saved backup to $localArchive (kept local, ignored by git)."
+    }
     "install" {
         Invoke-Doctor
         $vms = & $VBox list vms
@@ -222,20 +278,7 @@ switch ($Action) {
         }
         Ensure-VmRunning $CentralVm 3072 2
         $sshIp = Wait-ForSsh $CentralVm $CentralHostOnlyIp
-
-        Write-Host "Syncing TRAPSIG repository to ${SshUser}@${sshIp} ..."
-        $tmpTar = Join-Path $env:TEMP "trapsig-sync.tar.gz"
-        Push-Location $RepoRoot
-        try {
-            if (Test-Path $tmpTar) { Remove-Item $tmpTar -Force }
-            tar --exclude=node_modules --exclude=.next --exclude=__pycache__ --exclude=.pytest_cache -czf $tmpTar central devices sensor install docs
-            if ($LASTEXITCODE -ne 0) { throw "Failed to pack repository archive." }
-            scp -o StrictHostKeyChecking=accept-new $tmpTar "${SshUser}@${sshIp}:~/trapsig-src.tar.gz"
-            if ($LASTEXITCODE -ne 0) { throw "Failed to upload repository to $CentralVm." }
-        } finally {
-            if (Test-Path $tmpTar) { Remove-Item $tmpTar -Force }
-            Pop-Location
-        }
+        Sync-RepoToCentral $sshIp
         Write-Host "Running install/central/setup.sh inside $CentralVm ..."
         ssh -t "${SshUser}@${sshIp}" "if [ -f /opt/trapsig/central/docker-compose.yml ]; then cd /opt/trapsig/central && sudo docker compose down; fi && sudo mkdir -p /opt/trapsig && sudo rm -rf /opt/trapsig/* && sudo tar -xzf ~/trapsig-src.tar.gz -C /opt/trapsig && rm -f ~/trapsig-src.tar.gz && sudo chown -R ${SshUser}:${SshUser} /opt/trapsig && find /opt/trapsig -name '*.sh' -exec sed -i 's/\r$//' {} + && find /opt/trapsig -name '*.sh' -exec chmod +x {} + && bash /opt/trapsig/install/central/setup.sh /opt/trapsig"
         if ($LASTEXITCODE -ne 0) { throw "Central setup failed inside $CentralVm." }

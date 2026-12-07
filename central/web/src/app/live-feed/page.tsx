@@ -1,7 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { ApiBanner } from "@/components/ApiBanner";
 import type { TrapEvent } from "@/lib/types";
+
+const PROTOCOLS = [
+  "http", "rtsp", "ssh", "telnet", "modbus", "ftp", "redis",
+  "s7", "snmp", "atg", "enip", "bacnet", "coap", "vnc",
+  "dns", "ssdp", "upnp", "mqtt", "printer", "sip", "tftp", "rdp",
+];
 
 export default function LiveFeedPage() {
   const [events, setEvents] = useState<TrapEvent[]>([]);
@@ -10,6 +17,7 @@ export default function LiveFeedPage() {
   const [protocolFilter, setProtocolFilter] = useState("");
   const [srcIpFilter, setSrcIpFilter] = useState("");
   const [selected, setSelected] = useState<TrapEvent | null>(null);
+  const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -22,10 +30,11 @@ export default function LiveFeedPage() {
         if (protocolFilter) params.set("protocol", protocolFilter);
         if (srcIpFilter.trim()) params.set("src_ip", srcIpFilter.trim());
         const res = await fetch(`/api/events?${params.toString()}`, { cache: "no-store" });
-        if (!res.ok) throw new Error(`API returned ${res.status}`);
+        if (!res.ok) throw new Error(`Central API temporarily unavailable (${res.status}) — retrying...`);
         const data = await res.json();
         if (active) {
           setEvents(data.events || []);
+          setReady(true);
           setError(null);
         }
       } catch (err) {
@@ -53,7 +62,7 @@ export default function LiveFeedPage() {
         </button>
       </div>
 
-      {error && <div className="error">{error}</div>}
+      <ApiBanner error={error} ready={ready} />
 
       <div className="filters">
         <select value={sensorFilter} onChange={(e) => setSensorFilter(e.target.value)}>
@@ -65,8 +74,9 @@ export default function LiveFeedPage() {
         </select>
         <select value={protocolFilter} onChange={(e) => setProtocolFilter(e.target.value)}>
           <option value="">All Protocols</option>
-          <option value="http">http</option>
-          <option value="rtsp">rtsp</option>
+          {PROTOCOLS.map((p) => (
+            <option key={p} value={p}>{p}</option>
+          ))}
         </select>
         <input
           placeholder="Filter by Source IP (e.g. 10.113.137.48)"

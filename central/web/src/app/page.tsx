@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { ApiBanner } from "@/components/ApiBanner";
 import type { AdaptationOverview, DetectionRecord, EngineStatusMap, SensorInfo, TrapEvent } from "@/lib/types";
 
 const SLOTS = ["pi", "vm-a", "vm-b", "vm-c"];
@@ -19,6 +20,7 @@ export default function OverviewPage() {
   const [detectionsTotal, setDetectionsTotal] = useState<number>(0);
   const [engines, setEngines] = useState<EngineStatusMap | null>(null);
   const [adapt, setAdapt] = useState<AdaptationOverview | null>(null);
+  const [ready, setReady] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -31,7 +33,7 @@ export default function OverviewPage() {
           fetch("/api/detections?limit=10", { cache: "no-store" }),
           fetch("/api/adaptation", { cache: "no-store" }),
         ]);
-        if (!sRes.ok || !eRes.ok || !dRes.ok || !aRes.ok) throw new Error("Central API returned an error");
+        if (!sRes.ok || !eRes.ok || !dRes.ok || !aRes.ok) throw new Error("Central API is temporarily unavailable — retrying...");
         const [sJson, eJson, dJson, aJson] = await Promise.all([
           sRes.json(),
           eRes.json(),
@@ -45,6 +47,7 @@ export default function OverviewPage() {
         setDetectionsTotal(typeof dJson.total === "number" ? dJson.total : (dJson.detections || []).length);
         setEngines(dJson.engines || null);
         setAdapt(aJson);
+        setReady(true);
         setError(null);
       } catch (err) {
         if (active) setError(err instanceof Error ? err.message : "Failed to reach Central API");
@@ -79,7 +82,7 @@ export default function OverviewPage() {
         </div>
       </div>
 
-      {error && <div className="error">{error}</div>}
+      <ApiBanner error={error} ready={ready} />
 
       <div className="stat-row">
         <div className="stat">

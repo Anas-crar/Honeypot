@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+import { ApiBanner } from "@/components/ApiBanner";
 import type { EngineStatusMap, SessionDetail, SessionSummary } from "@/lib/types";
 
 function severityBadge(sev: string): string {
@@ -19,6 +20,7 @@ export default function InvestigatePage() {
   const [detail, setDetail] = useState<SessionDetail | null>(null);
   const [ipFilter, setIpFilter] = useState<string>("");
   const [severityFilter, setSeverityFilter] = useState<string>("all");
+  const [ready, setReady] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
   const loadSessions = useCallback(async () => {
@@ -30,6 +32,7 @@ export default function InvestigatePage() {
       setSessions(list);
       setEngines(data.engines || null);
       setRuleCount(data.rule_count || 0);
+      setReady(true);
       setError(null);
       setSelectedId((prev) => {
         if (prev && list.some((s) => s.session_id === prev)) return prev;
@@ -109,7 +112,7 @@ export default function InvestigatePage() {
         </div>
       )}
 
-      {error && <div className="error">{error}</div>}
+      <ApiBanner error={error} ready={ready} />
 
       <div className="filters">
         <input

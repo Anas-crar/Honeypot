@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+import { ApiBanner } from "@/components/ApiBanner";
 import type { AdaptationOverview } from "@/lib/types";
 
 function statusClass(status: string): string {
@@ -16,6 +17,7 @@ export default function AdaptiveDefencePage() {
   const [confirmReset, setConfirmReset] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -23,6 +25,7 @@ export default function AdaptiveDefencePage() {
       const res = await fetch("/api/adaptation", { cache: "no-store" });
       if (!res.ok) throw new Error("Failed to load Adaptive Defence status");
       setData(await res.json());
+      setReady(true);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to reach Central API");
@@ -115,7 +118,7 @@ export default function AdaptiveDefencePage() {
         </div>
       </div>
 
-      {error && <div className="error">{error}</div>}
+      <ApiBanner error={error} ready={ready} />
       {notice && (
         <div className="card" style={{ borderColor: "#337f77" }}>
           <div className="card-body" style={{ color: "#a9eee0" }}>{notice}</div>

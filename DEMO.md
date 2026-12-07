@@ -1,143 +1,116 @@
 # TRAPSIG Demonstration Guide
 
-Exact step-by-step commands, **which machine and terminal** to run them in, and how to bring up the dashboard and demonstrate every feature.
+Exact step-by-step commands, **what to say** to your audience, **where to look** in the Dashboard, and **what to do if something fails**. See [SETUP.md](SETUP.md) for cold installation and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for system architecture.
 
 ---
 
 ## Which Terminal Runs What
 
-| Label in this guide | Machine & Terminal |
+| Label | Machine & Terminal |
 | --- | --- |
-| **Main PC PowerShell** | Windows 11 PowerShell open in `I:\Trapsig` (`cd I:\Trapsig`) |
-| **Main PC Browser** | Chrome/Edge on Windows 11 (`http://192.168.56.10:3000`) |
-| **Attacker Terminal** | PowerShell on Main PC (`I:\Trapsig`) **or** terminal on your separate Attacker PC (connected to the same hotspot/Wi-Fi) |
-| **Sensor SSH** | Only needed if deploying code updates or troubleshooting inside a VM/Pi |
-
-*How the dashboard runs:* You **do not** run `npm run dev` on Windows. The Next.js dashboard, Admin API, Sensor API, and Elasticsearch all run inside `trapsig-central` automatically once started.
+| **Main PC PowerShell** | Windows 11 PowerShell in `I:\Trapsig` (`cd I:\Trapsig`) |
+| **Main PC Browser** | Browser on Main PC at `http://192.168.56.10:3000` (Dashboard + APIs run inside **central VM**, not Windows) |
+| **Attacker Terminal** | Terminal on **attacker computer** (or Main PC PowerShell) on the same lab Wi-Fi / hotspot |
 
 ---
 
-## Step 1 — Start the Lab & Dashboard (`Main PC PowerShell`)
-
-Run in **Main PC PowerShell** (`I:\Trapsig`):
+## Step 1 — Start the Lab & Verify Readiness (`Main PC PowerShell`)
 
 ```powershell
 cd I:\Trapsig
 .\install\windows\trapsig.ps1 start
 .\install\windows\trapsig.ps1 doctor
 ```
+Power on the **Pi** and wait ~30–40 seconds for Elasticsearch inside **central VM** to become healthy. *(While Elasticsearch initializes, the Dashboard displays an amber startup/retry banner automatically.)*
 
-*(Only if deploying new repo changes to Central: run `.\install\windows\trapsig.ps1 install` instead of `start`.)*
-
-Wait ~30 seconds for `trapsig-central` and sensors to boot, and verify in `doctor`:
-- `Free RAM meets 2.5 GB target`
-- All 4 VMs (`trapsig-central`, `trapsig-vm-a`, `trapsig-vm-b`, `trapsig-vm-c`) listed under `Running VMs`
-- Raspberry Pi powered on and connected to the same hotspot/Wi-Fi
-
-**If VMs show `169.254.x.x` after a hotspot restart (`Main PC PowerShell`):**
-```powershell
-.\install\windows\trapsig.ps1 stop
-# Disconnect and reconnect Main PC Wi-Fi, wait 5s, then:
-.\install\windows\trapsig.ps1 start
-```
+- **What to say:** *"TRAPSIG runs four realistic decoy devices across separate Linux sensors — three VMs and a Raspberry Pi — managed strictly over a private Host-Only network so management services are invisible from the lab subnet."*
 
 ---
 
-## Step 2 — Check Sensors & Devices (`Main PC Browser`)
+## Step 2 — Verify Sensors & Active Devices (`Main PC Browser`)
 
 Open **`http://192.168.56.10:3000/honeypots`**:
-1. Confirm all 4 sensors (`pi`, `vm-a`, `vm-b`, `vm-c`) show **ONLINE** and **RUNNING**.
-2. If any slot is unassigned, click **Apply Demo Set** (`ip-camera` on `pi`, `dvr-recorder` on `vm-a`, `industrial-plc` on `vm-b`, `edge-server` on `vm-c`).
+1. Confirm `pi`, `vm-a`, `vm-b`, and `vm-c` show **ONLINE**.
+2. Click **Apply Demo Set** (`ip-camera` on `pi`, `dvr-recorder` on `vm-a`, `industrial-plc` on `vm-b`, `edge-server` on `vm-c`) if any slot is empty, and wait until all four show **RUNNING**. *(You can also swap in any of the **16 devices**, e.g. `building-controller`, `s7-plc`, `home-router`, or `workstation`.)*
+
+- **What to say:** *"Sixteen IT, OT, and building devices are built in our catalog, and the dashboard lets us dynamically swap which four run on which sensor while enforcing CPU architecture and memory limits."*
 
 ---
 
-## Step 3 — Export / Sync `lab.json` & Run Preflight (`Attacker Terminal`)
+## Step 3 — Sync Lab IPs & Confirm Telemetry (`Attacker Terminal`)
 
-### First time (or after Central reinstall):
-1. In **Main PC Browser**, open **`http://192.168.56.10:3000/settings`**.
-2. Click **Generate Simulator Pack** -> **Download `lab.json`**, and save it as `I:\Trapsig\lab.json` (or copy it onto your Attacker PC).
-3. Install the single simulator dependency (needed once for SSH):
-   ```powershell
-   pip install -r I:\Trapsig\simulator\requirements.txt
-   ```
-
-### Before every demo (`Attacker Terminal`):
 ```powershell
 python I:\Trapsig\simulator\trapsig_sim.py --lab I:\Trapsig\lab.json sync
 python I:\Trapsig\simulator\trapsig_sim.py --lab I:\Trapsig\lab.json preflight
 ```
-Success looks like:
-`Confirmed in Central ES: ip-camera, dvr-recorder, industrial-plc, edge-server`
+Success shows `[OK]` probes for all 4 running devices and `Confirmed in Central ES: ...`.
 
 ---
 
-## Step 4 — Prepare Clean State for Demo (`Main PC Browser`)
+## Step 4 — Prepare Clean State for Live Demo (`Main PC Browser`)
 
 1. Open **`http://192.168.56.10:3000/adaptive-defence`**.
-2. Click **Enable Demo Mode** (badge turns amber: `DEMO MODE ON (60s window, explore off)`).
-3. Click **Reset to Starting Scores** -> click **Confirm Reset to Starting Scores**. Wait ~3 s until all 4 sensors confirm.
-4. *(Optional clean-screen reset)* Open **`http://192.168.56.10:3000/settings`** -> click **Clear Events & Detections** twice to wipe old test rows.
+2. Turn **Demo Mode ON** (`DEMO MODE ON`, 60 s outcome window, greedy exploit mode).
+3. Click **Reset to Starting Scores** -> **Confirm Reset to Starting Scores**, and wait ~15 s so every sensor clears active policies (`actions.json`) and per-IP device state.
+4. *(Optional clean screen)* Open **`http://192.168.56.10:3000/settings`** -> **Clear Events & Detections** twice.
 
 ---
 
 ## Step 5 — Live Demonstration Walkthrough
 
-### 1. Prove Benign Traffic Has Zero False Alarms
+### Part A — Benign Baseline (`0` False Alarms)
 In **Attacker Terminal**:
 ```powershell
 python I:\Trapsig\simulator\trapsig_sim.py --lab I:\Trapsig\lab.json run benign
 ```
-In **Main PC Browser**:
-- Open **Live Feed** (`:3000/live-feed`) to show real-time logs arriving within ~5 s.
-- Open **Investigate** (`:3000/investigate`) to show `0` medium-or-higher detections raised for benign visits.
+Open **Live Feed** (`:3000/live-feed`) and **Investigate** (`:3000/investigate`).
+- **What to say:** *"Normal HTTP/status visits arrive in Live Feed within a few seconds, and Investigate raises zero medium-or-higher alerts on legitimate traffic."*
 
-### 2. Demonstrate Full Loop (`Before -> Detect -> Adapt -> After`)
+### Part B — Live Attack -> Detection -> Sensor-Confirmed Adaptation (`demo plc-tamper`)
 In **Attacker Terminal**:
 ```powershell
-python I:\Trapsig\simulator\trapsig_sim.py --lab I:\Trapsig\lab.json demo plc-tamper
+python I:\Trapsig\simulator\trapsig_sim.py --lab I:\Trapsig\lab.json demo plc-tamper --wait 60
 ```
-Or target the IP camera instead:
-```powershell
-python I:\Trapsig\simulator\trapsig_sim.py --lab I:\Trapsig\lab.json demo camera-takeover
-```
+Walk through **Main PC Browser** as each phase runs:
+1. **Before Adaptation (Run 1):** Modbus `FC3`/`FC1` reads and `FC6`/`FC5` setpoint/coil writes succeed (`write accepted`).
+2. **Detection (`:3000/investigate`):** Click your attacker IP session to show:
+   - **25 YAML Rules (`R01`–`R25`)** with MITRE ATT&CK IDs linked to exact log events,
+   - **ML Logistic Regression** classification + top contributing features,
+   - **Isolation Forest Anomaly Score** + engine agreement badge (**trained and tested on lab-generated data**).
+3. **Adaptation (`:3000/adaptive-defence`):** Central selects `read_only` for `(manipulation, ot)`, displays estimated scores before/after, and waits until **`vm-b` confirms enforcement** via heartbeat.
+4. **After Adaptation (Run 2):** Terminal comparison prints **`Changed step(s): 2/5`**: reads (`FC3`, `FC1`) still pass, while unauthorized writes (`FC6`, `FC5`) are rejected with authentic `Modbus exception 0x04`.
+5. **Outcome Rating (~65 s later):** Wait 65 seconds and refresh `:3000/adaptive-defence` to show outcome rating (`effective`) and live score update separated from baseline priors.
 
-Walk the audience through **Main PC Browser** as it runs:
-1. **Run 1 (Before):** Modbus reads (`FC3`, `FC1`) and writes (`FC6`, `FC5`) succeed (or camera settings/firmware upload return `200 OK`).
-2. **Investigate (`:3000/investigate`):** Click your attacker IP session to show matched YAML rules + verified MITRE IDs (`T0855`, `T0836` or `T1565`, `T1105`) linked to the exact triggering events, along with `engines_agreed`, ML prediction + main contributing features, and Anomaly score (or `Not ready` if models are not loaded).
-3. **Adaptive Defence (`:3000/adaptive-defence`):** Show the chosen action (`read_only` for `(manipulation, ot)` / `(manipulation, it)`), estimated scores, and `confirmed on sensor` status.
-4. **Run 2 (After):** The terminal comparison table prints side-by-side results: reads still succeed while setpoint writes (`Modbus exception 0x04`) or camera changes (`HTTP 403 Forbidden`) are blocked!
+*(Optional OT/Building showcase)* Assign `building-controller` to `vm-b` in `/honeypots`, run `sync`, and execute `demo building-attack --wait 60` to demonstrate CoAP + Modbus protection!
 
-### 3. Show Outcome Rating & Live Learning (~65 s later)
-Wait ~65 seconds after Run 2 finishes, then look at **Adaptive Defence** (`:3000/adaptive-defence`):
-- The decision's **Outcome / Reward** moves from `pending` to `effective` (`reward=0.94`), and **Current Score** updates while keeping **Starting Score (`documented_simulation`)** separate.
-
-### 4. Additional Attack Scenarios (`Attacker Terminal`)
-```powershell
-python I:\Trapsig\simulator\trapsig_sim.py --lab I:\Trapsig\lab.json run recon
-python I:\Trapsig\simulator\trapsig_sim.py --lab I:\Trapsig\lab.json run telnet-botnet
-python I:\Trapsig\simulator\trapsig_sim.py --lab I:\Trapsig\lab.json run ssh-intrusion
-```
+- **What to say:** *"TRAPSIG never executes attacker payloads or silently drops traffic during the demo — it confirms `read_only` enforcement on the sensor itself, blocks dangerous state changes with authentic device errors, and scores the defence outcome honestly."*
 
 ---
 
-## Step 6 — Shutting Down All VMs and the Pi After the Demo
+## Step 6 — What To Do If Something Fails
 
-Do this **in order** after finishing your demonstration so no VM stays locked and the Pi's SD card is not corrupted:
+| Symptom | Likely Cause | Fix |
+| --- | --- | --- |
+| Dashboard shows yellow *"Starting Central services"* | Elasticsearch still booting after `start` | Wait 20–30 s; the page refreshes automatically. |
+| `sync` or `preflight` fails / VM shows `169.254.x.x` | Hotspot or Wi-Fi restarted | On **Main PC**: `.\install\windows\trapsig.ps1 stop`, reconnect Wi-Fi, wait 5 s, `.\install\windows\trapsig.ps1 start`. |
+| `demo` already blocks writes in Run 1 or times out | Previous active policy or open 5-min session | Run **Clear Events & Detections** in `/settings` + **Reset to Starting Scores** in `/adaptive-defence`, wait 15 s, retry with `--wait 60`. |
+| `trapsig-central` disk >85% / ES watermark | Old Docker build layers accumulated | On **Main PC**: `ssh -t debian@192.168.56.10 "sudo docker builder prune -af; df -h /"`. |
+| **ML / Anomaly** badge says `Not ready` | Model bundle missing in `/var/lib/trapsig/models` | Re-run trainer: `ssh -t debian@192.168.56.10 "sudo docker exec trapsig-admin-api python3 -m detection.train --models-dir /data/models --report-md /data/models/MODEL_REPORT.md --runs-per-class 16 --seed 42"`. Rules still operate continuously in the meantime. |
+| `doctor.sh` reports `curl: (77)` | Ran without `sudo` | Re-run with `sudo /opt/trapsig/sensor/doctor.sh`. |
 
-### 1. Check the Pi's Current Lab IP (before stopping Central)
-In **Main PC Browser**, note the `pi` card's **Lab IP** on `http://192.168.56.10:3000/honeypots` (or check `lab.json` with `python I:\Trapsig\simulator\trapsig_sim.py --lab I:\Trapsig\lab.json targets`).
+---
 
-### 2. Shut Down the Raspberry Pi Safely (`Main PC PowerShell`)
-```powershell
-ssh berry@<PI_LAB_IP> "sudo poweroff"
-```
-Wait ~10 seconds until the Pi's green activity LED stops blinking and stays off, then you can safely unplug the Pi's power cable.
+## Step 7 — Clean Shutdown After Demo
 
-### 3. Shut Down All Four VMs Cleanly (`Main PC PowerShell`)
-```powershell
-cd I:\Trapsig
-.\install\windows\trapsig.ps1 stop
-Start-Sleep -Seconds 15
-.\install\windows\trapsig.ps1 status
-```
-*Success looks like:* The `--- Running ---` section at the bottom of `status` is empty (all four VMs — `trapsig-central`, `trapsig-vm-a`, `trapsig-vm-b`, `trapsig-vm-c` — powered off cleanly without locked sessions). Only turn off your phone hotspot / Wi-Fi **after** `status` shows no VMs running.
+1. Note Pi's Lab IP on `/honeypots`, then shut down **Pi** safely (**Main PC PowerShell**):
+   ```powershell
+   ssh berry@<PI_LAB_IP> "sudo poweroff"
+   ```
+   Wait ~10 s until the Pi's green LED stops blinking before unplugging power.
+2. Shut down all four VMs cleanly (**Main PC PowerShell**):
+   ```powershell
+   .\install\windows\trapsig.ps1 stop
+   Start-Sleep -Seconds 15
+   .\install\windows\trapsig.ps1 status
+   ```
+   Wait until `--- Running ---` is empty before turning off the Wi-Fi hotspot or sleeping the laptop.

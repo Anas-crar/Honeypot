@@ -129,6 +129,9 @@ class BaseStore:
     devices_dir: Path = DEVICES_DIR
     models_dir: Path | None = None
 
+    def is_ready(self) -> bool:
+        return True
+
     def ensure_ready(self) -> None:
         raise NotImplementedError
 
@@ -919,6 +922,12 @@ class ElasticsearchStore(BaseStore):
             self._adapt_cache_val = res
             self._adapt_last_ts = time.monotonic()
             return res
+
+    def is_ready(self) -> bool:
+        try:
+            return bool(self.es.ping())
+        except Exception:
+            return False
 
     def ensure_ready(self) -> None:
         template_body = {

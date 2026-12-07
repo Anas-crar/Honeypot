@@ -94,6 +94,7 @@ def create_admin_app(store: BaseStore | None = None, certs_dir: Path | None = No
     def health() -> dict[str, Any]:
         return {
             "status": "ok",
+            "elasticsearch_ready": active_store.is_ready(),
             "central_lab_ip": read_central_lab_ip(),
             "host_only_ip": "192.168.56.10",
         }
