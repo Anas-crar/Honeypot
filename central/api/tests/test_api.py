@@ -419,3 +419,184 @@ def test_stage5_adaptation_heartbeat_confirmation_and_reset(tmp_path: Path) -> N
         pack = admin.post("/api/simulator/pack", json={"central_lab_ip": "10.113.137.47"}).json()
         sim_view = sensor.get("/api/simulator/adaptation", headers={"Authorization": f"Bearer {pack['token']}"}).json()
         assert sim_view["demo_mode"] is True
+
+
+def test_stage6_api_detection_status_and_model_fallback(tmp_path: Path) -> None:
+    from detection import ML_MODEL_FILENAME, ANOMALY_MODEL_FILENAME
+    from detection.train import main as train_main
+    from store import utc_iso
+
+    models_dir = tmp_path / "models"
+    assert (
+        train_main(
+            [
+                "--models-dir",
+                str(models_dir),
+                "--report-md",
+                str(tmp_path / "MODEL_REPORT.md"),
+                "--runs-per-class",
+                "16",
+                "--seed",
+                "42",
+            ]
+        )
+        == 0
+    )
+
+    store = InMemoryStore(devices_dir=REPO_ROOT / "devices", models_dir=models_dir)
+    certs_dir = tmp_path / "certs"
+    ensure_ca_and_server_cert(certs_dir, ["10.113.137.47"])
+
+    with TestClient(create_admin_app(store=store, certs_dir=certs_dir)) as admin:
+        status = admin.get("/api/detection/status").json()
+        assert status["engines"]["ml"]["ready"] is True
+        assert status["engines"]["anomaly"]["ready"] is True
+        assert status["engines"]["evaluation"]["training_label"] == "trained and tested on lab-generated data"
+
+        now_iso = utc_iso()
+        store.ingest_event_batch(
+            "vm-b",
+            [
+                {
+                    "schema_version": "1.0",
+                    "event_id": "ev-s6-api-1",
+                    "event_time": now_iso,
+                    "sensor_id": "vm-b",
+                    "device_id": "industrial-plc",
+                    "src_ip": "10.113.137.99",
+                    "dst_port": 502,
+                    "protocol": "modbus",
+                    "event_type": "read",
+                    "outcome": "success",
+                    "command": "fc3 addr=0 count=5",
+                },
+                {
+                    "schema_version": "1.0",
+                    "event_id": "ev-s6-api-2",
+                    "event_time": now_iso,
+                    "sensor_id": "vm-b",
+                    "device_id": "industrial-plc",
+                    "src_ip": "10.113.137.99",
+                    "dst_port": 502,
+                    "protocol": "modbus",
+                    "event_type": "write",
+                    "outcome": "success",
+                    "command": "fc6 addr=1 val=950",
+                },
+                {
+                    "schema_version": "1.0",
+                    "event_id": "ev-s6-api-3",
+                    "event_time": now_iso,
+                    "sensor_id": "vm-b",
+                    "device_id": "industrial-plc",
+                    "src_ip": "10.113.137.99",
+                    "dst_port": 502,
+                    "protocol": "modbus",
+                    "event_type": "write",
+                    "outcome": "success",
+                    "command": "fc5 addr=0 val=0",
+                },
+            ],
+        )
+        sessions = admin.get("/api/sessions").json()["sessions"]
+        assert len(sessions) == 1
+        assert "rules" in sessions[0]["engines_agreed"]
+        assert "ml" in sessions[0]["engines_agreed"]
+        assert sessions[0]["ml_prediction"]["predicted_stage"] == "manipulation"
+        assert len(sessions[0]["ml_prediction"]["top_features"]) >= 1
+
+        # Remove trained models -> API immediately reflects not_ready while rules keep working.
+        (models_dir / ML_MODEL_FILENAME).unlink()
+        (models_dir / ANOMALY_MODEL_FILENAME).unlink()
+
+        fb_status = admin.get("/api/detection/status").json()
+        assert fb_status["engines"]["rules"]["ready"] is True
+        assert fb_status["engines"]["ml"]["ready"] is False
+        assert fb_status["engines"]["anomaly"]["ready"] is False
+        fb_sessions = admin.get("/api/sessions").json()["sessions"]
+        assert fb_sessions[0]["engines_agreed"] == ["rules"]
+
+
+def test_closed_or_already_decided_session_does_not_retrigger_after_expiry() -> None:
+    from datetime import datetime, timedelta, timezone
+
+    store = InMemoryStore(devices_dir=REPO_ROOT / "devices")
+    c = store.create_join_code("vm-b")["code"]
+    assert store.consume_join_code(c) == "vm-b"
+    store.register_sensor("vm-b", "tok-vmb", "amd64", "10.113.137.238")
+    store.update_heartbeat(
+        "vm-b",
+        {
+            "lab_ip": "10.113.137.238",
+            "arch": "amd64",
+            "memory_total_mb": 967,
+            "memory_used_mb": 450,
+            "running_device": "industrial-plc",
+            "device_status": "running",
+        },
+    )
+
+    now_dt = datetime.now(timezone.utc)
+    # 1. Active session triggers exactly one adaptation decision.
+    store.ingest_event_batch(
+        "vm-b",
+        [
+            {
+                "schema_version": "1.0",
+                "event_id": "ev-z1",
+                "event_time": now_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+                "sensor_id": "vm-b",
+                "device_id": "industrial-plc",
+                "src_ip": "10.113.137.55",
+                "dst_port": 502,
+                "protocol": "modbus",
+                "event_type": "write",
+                "outcome": "success",
+                "command": "fc6 addr=1 val=950",
+            }
+        ],
+    )
+    decs1 = store.evaluate_adaptations()
+    assert len(decs1) == 1
+
+    # 2. Even after the active action expires, the same (session_id, stage) must NOT re-trigger.
+    store.save_active_actions([])
+    decs2 = store.evaluate_adaptations()
+    assert len(decs2) == 1
+
+    # 3. An old closed session (>300s old) must not trigger a brand-new adaptation either.
+    old_dt = now_dt - timedelta(minutes=20)
+    store.ingest_event_batch(
+        "vm-b",
+        [
+            {
+                "schema_version": "1.0",
+                "event_id": "ev-z-old",
+                "event_time": old_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+                "sensor_id": "vm-b",
+                "device_id": "industrial-plc",
+                "src_ip": "10.113.137.88",
+                "dst_port": 502,
+                "protocol": "modbus",
+                "event_type": "write",
+                "outcome": "success",
+                "command": "fc6 addr=1 val=950",
+            }
+        ],
+    )
+    decs3 = store.evaluate_adaptations()
+    assert len(decs3) == 1
+
+
+def test_elasticsearch_store_evaluate_adaptations_does_not_deadlock() -> None:
+    from unittest.mock import MagicMock
+    from store import ElasticsearchStore
+
+    es_store = ElasticsearchStore("http://127.0.0.1:9200", devices_dir=REPO_ROOT / "devices")
+    es_store.es = MagicMock()
+    es_store.es.search.return_value = {"hits": {"hits": []}}
+    es_store.es.get.side_effect = Exception("missing")
+
+    sessions, dets = es_store.evaluate_detections()
+    assert sessions == [] and dets == []
+    assert es_store.evaluate_adaptations() == []

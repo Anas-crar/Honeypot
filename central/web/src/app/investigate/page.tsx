@@ -93,8 +93,19 @@ export default function InvestigatePage() {
       {engines && (
         <div className="status-pills">
           <span className="badge ok">Rules: Active ({ruleCount} YAML rules)</span>
-          <span className="badge warn">ML Classifier: Not ready (Stage 6)</span>
-          <span className="badge warn">Anomaly Detector: Not ready (Stage 6)</span>
+          <span className={`badge ${engines.ml?.ready ? "ok" : "warn"}`}>
+            {engines.ml?.ready
+              ? `ML Classifier: Active (${engines.ml.model_version || "v1"})`
+              : "ML Classifier: Not ready"}
+          </span>
+          <span className={`badge ${engines.anomaly?.ready ? "ok" : "warn"}`}>
+            {engines.anomaly?.ready
+              ? `Anomaly Detector: Active (${engines.anomaly.model_version || "v1"})`
+              : "Anomaly Detector: Not ready"}
+          </span>
+          {(engines.ml?.ready || engines.anomaly?.ready) && (
+            <span className="badge neutral">Trained &amp; tested on lab-generated data</span>
+          )}
         </div>
       )}
 
@@ -186,17 +197,61 @@ export default function InvestigatePage() {
                     <dt>Engines</dt><dd>{detail.session.engines_agreed.length ? detail.session.engines_agreed.join(", ") : "none (benign/unmatched)"}</dd>
                     <dt>MITRE IDs</dt><dd>{detail.session.mitre_ids.length ? detail.session.mitre_ids.join(", ") : "none"}</dd>
                     <dt>First / Last</dt><dd>{detail.session.first_seen} &rarr; {detail.session.last_seen}</dd>
+                    {detail.session.ml_prediction && (
+                      <>
+                        <dt>ML Prediction</dt>
+                        <dd>
+                          <strong>{detail.session.ml_prediction.predicted_stage}</strong>{" "}
+                          ({(detail.session.ml_prediction.confidence * 100).toFixed(0)}% &middot;{" "}
+                          {detail.session.ml_prediction.training_label})
+                          {detail.session.ml_prediction.top_features.length > 0 && (
+                            <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
+                              Main features:{" "}
+                              {detail.session.ml_prediction.top_features
+                                .map((f) => `${f.label}: ${f.value}`)
+                                .join(" · ")}
+                            </div>
+                          )}
+                        </dd>
+                      </>
+                    )}
+                    {detail.session.anomaly && (
+                      <>
+                        <dt>Anomaly</dt>
+                        <dd>
+                          <span className={`badge ${detail.session.anomaly.is_anomaly ? "warn" : "ok"}`}>
+                            {detail.session.anomaly.is_anomaly
+                              ? `Unusual behaviour (score ${detail.session.anomaly.anomaly_score.toFixed(3)})`
+                              : `Normal (score ${detail.session.anomaly.anomaly_score.toFixed(3)})`}
+                          </span>
+                          {detail.session.anomaly.is_anomaly && detail.session.anomaly.top_features.length > 0 && (
+                            <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
+                              Deviations:{" "}
+                              {detail.session.anomaly.top_features
+                                .map((f) => `${f.label}: ${f.value}`)
+                                .join(" · ")}
+                            </div>
+                          )}
+                        </dd>
+                      </>
+                    )}
                   </dl>
 
                   <p className="eyebrow" style={{ marginTop: 8 }}>Detections ({detail.detections.length})</p>
                   {detail.detections.length === 0 ? (
-                    <div className="empty-state">No rules triggered on this session (low-volume / benign activity).</div>
+                    <div className="empty-state">No rules, ML attack class, or anomaly triggered on this session.</div>
                   ) : (
                     detail.detections.map((det) => (
                       <div className="timeline-entry detection" key={det.detection_id}>
                         <div style={{ display: "flex", justifyContent: "space-between", gap: 8, marginBottom: 4 }}>
-                          <strong>{det.rule_name} ({det.mitre_id})</strong>
-                          <span className={`badge ${severityBadge(det.severity)}`}>{det.severity}</span>
+                          <strong>
+                            {det.rule_name}
+                            {det.mitre_id && det.mitre_id !== "-" ? ` (${det.mitre_id})` : ""}
+                          </strong>
+                          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                            <span className="badge neutral">{det.engines.join(" + ")}</span>
+                            <span className={`badge ${severityBadge(det.severity)}`}>{det.severity}</span>
+                          </div>
                         </div>
                         <div className="muted" style={{ marginBottom: 4 }}>
                           {det.reason}

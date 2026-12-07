@@ -185,12 +185,76 @@ export default function SettingsPage() {
           {engines ? (
             <div className="status-pills" style={{ marginBottom: 12 }}>
               <span className="badge ok">Rules: Active ({ruleCount} YAML rules)</span>
-              <span className="badge warn">ML Classifier: Not ready (Stage 6)</span>
-              <span className="badge warn">Anomaly Detector: Not ready (Stage 6)</span>
+              <span className={`badge ${engines.ml?.ready ? "ok" : "warn"}`}>
+                {engines.ml?.ready
+                  ? `ML Classifier: Active (${engines.ml.model_version || "v1"})`
+                  : "ML Classifier: Not ready"}
+              </span>
+              <span className={`badge ${engines.anomaly?.ready ? "ok" : "warn"}`}>
+                {engines.anomaly?.ready
+                  ? `Anomaly Detector: Active (${engines.anomaly.model_version || "v1"})`
+                  : "Anomaly Detector: Not ready"}
+              </span>
+              {(engines.ml?.ready || engines.anomaly?.ready) && (
+                <span className="badge neutral">Trained &amp; tested on lab-generated data</span>
+              )}
             </div>
           ) : (
             <div className="muted" style={{ marginBottom: 12 }}>Loading engine status...</div>
           )}
+
+          {engines?.evaluation && (engines.ml?.ready || engines.anomaly?.ready) ? (
+            <div style={{ marginBottom: 14 }}>
+              <dl style={{ marginBottom: 10 }}>
+                <dt>Training Notice</dt><dd>{engines.evaluation.training_label} ({engines.evaluation.data_source})</dd>
+                <dt>Model Versions</dt><dd>{engines.evaluation.ml_model_version} / {engines.evaluation.anomaly_model_version}</dd>
+                <dt>Data Split</dt>
+                <dd>
+                  {engines.evaluation.data_counts.total_runs} runs ({engines.evaluation.data_counts.train_runs} train /{" "}
+                  {engines.evaluation.data_counts.test_runs} test, split by whole run) &middot;{" "}
+                  {engines.evaluation.data_counts.total_events} events
+                </dd>
+                <dt>Overall Score</dt>
+                <dd>
+                  Macro F1: {engines.evaluation.metrics.macro_f1.toFixed(3)} &middot; Accuracy:{" "}
+                  {engines.evaluation.metrics.accuracy.toFixed(3)} &middot; ML Benign FP:{" "}
+                  {engines.evaluation.metrics.ml_false_positives_on_benign}/{engines.evaluation.metrics.benign_test_count} &middot;{" "}
+                  Anomaly Benign FP: {engines.evaluation.metrics.anomaly_false_positives_on_benign}/
+                  {engines.evaluation.metrics.benign_test_count}
+                </dd>
+                <dt>Promotion Gate</dt><dd>{engines.evaluation.promotion.reason}</dd>
+              </dl>
+              <div className="table-scroll">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Class</th>
+                      <th>Precision</th>
+                      <th>Recall</th>
+                      <th>F1</th>
+                      <th>Support</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {Object.entries(engines.evaluation.metrics.per_class).map(([cls, row]) => (
+                      <tr key={cls}>
+                        <td><strong>{cls}</strong></td>
+                        <td>{row.precision.toFixed(3)}</td>
+                        <td>{row.recall.toFixed(3)}</td>
+                        <td>{row.f1.toFixed(3)}</td>
+                        <td>{row.support}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : (
+            <div className="muted" style={{ marginBottom: 12 }}>
+              ML and anomaly models are not loaded. YAML rules continue running normally.
+            </div>
+          )}
+
           <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
             <label htmlFor="quiet-sec" className="muted">Session quiet period (seconds):</label>
             <input

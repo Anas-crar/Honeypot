@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import os
 import secrets
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -125,6 +127,7 @@ class BaseStore:
     """Common operations for join codes, sensors, system logs, and events."""
 
     devices_dir: Path = DEVICES_DIR
+    models_dir: Path | None = None
 
     def ensure_ready(self) -> None:
         raise NotImplementedError
@@ -251,7 +254,12 @@ class BaseStore:
     def evaluate_detections(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         events = self.list_events(limit=500)
         quiet = int(self.get_config().get("session_quiet_seconds", 60))
-        sessions, detections = evaluate_all_sessions(events, self.get_rules(), quiet_seconds=quiet)
+        sessions, detections = evaluate_all_sessions(
+            events,
+            self.get_rules(),
+            quiet_seconds=quiet,
+            models_dir=self.models_dir,
+        )
         if detections:
             self.persist_detections(detections)
         return sessions, detections
@@ -455,6 +463,11 @@ class BaseStore:
             bandit_dirty = True
 
         # 3. Select new adaptations for detected active attacker sessions without duplicating active policies.
+        already_decided = {
+            (str(d.get("session_id", "")), str(d.get("stage", "")))
+            for d in decisions
+            if not last_reset_at or str(d.get("created_at", "")) > last_reset_at
+        }
         sessions, _ = self.evaluate_detections()
         sensors = self.list_sensors()
         protected_ips = {str(s.get("lab_ip", "")).strip() for s in sensors if s.get("lab_ip")}
@@ -469,11 +482,17 @@ class BaseStore:
                 continue
             if last_reset_at and str(sess.get("last_seen", "")) <= last_reset_at:
                 continue
+            if sess.get("status") != "open":
+                last_ts = parse_iso_ts(sess.get("last_seen"))
+                if last_ts > 0.0 and (now_ts - last_ts) > 300.0:
+                    continue
             src_ip = str(sess.get("src_ip", "")).strip()
             if not src_ip or src_ip in protected_ips:
                 continue
             stage = str(sess.get("attack_stage", "recon"))
             if stage not in STAGE_RANK:
+                continue
+            if (str(sess.get("session_id", "")), stage) in already_decided:
                 continue
 
             cur_for_ip = [a for a in active_actions if a.get("src_ip") == src_ip]
@@ -639,8 +658,9 @@ class BaseStore:
 class InMemoryStore(BaseStore):
     """Fast deterministic store for unit and API tests."""
 
-    def __init__(self, devices_dir: Path = DEVICES_DIR) -> None:
+    def __init__(self, devices_dir: Path = DEVICES_DIR, models_dir: Path | None = None) -> None:
         self.devices_dir = devices_dir
+        self.models_dir = models_dir if models_dir is not None else Path("__inmemory_no_models__")
         self.join_codes: dict[str, dict[str, Any]] = {}
         self.sensors: dict[str, dict[str, Any]] = {}
         self.events: list[dict[str, Any]] = []
@@ -865,9 +885,37 @@ class InMemoryStore(BaseStore):
 class ElasticsearchStore(BaseStore):
     """Production store using Elasticsearch 8.19 as the sole central database."""
 
-    def __init__(self, es_url: str, devices_dir: Path = DEVICES_DIR) -> None:
-        self.es = Elasticsearch(es_url)
+    def __init__(self, es_url: str, devices_dir: Path = DEVICES_DIR, models_dir: Path | None = None) -> None:
+        self.es = Elasticsearch(es_url, request_timeout=30)
         self.devices_dir = devices_dir
+        self.models_dir = models_dir
+        self._persisted_det_sigs: dict[str, tuple[Any, ...]] = {}
+        self._det_lock = threading.Lock()
+        self._adapt_lock = threading.Lock()
+        self._det_cache_ts: float = 0.0
+        self._det_cache_val: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None
+        self._adapt_last_ts: float = 0.0
+        self._adapt_cache_val: list[dict[str, Any]] = []
+
+    def evaluate_detections(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        with self._det_lock:
+            now_m = time.monotonic()
+            if self._det_cache_val is not None and (now_m - self._det_cache_ts) < 2.5:
+                return self._det_cache_val
+            val = super().evaluate_detections()
+            self._det_cache_val = val
+            self._det_cache_ts = time.monotonic()
+            return val
+
+    def evaluate_adaptations(self) -> list[dict[str, Any]]:
+        with self._adapt_lock:
+            now_m = time.monotonic()
+            if self._adapt_cache_val and (now_m - self._adapt_last_ts) < 2.5:
+                return self._adapt_cache_val
+            res = super().evaluate_adaptations()
+            self._adapt_cache_val = res
+            self._adapt_last_ts = time.monotonic()
+            return res
 
     def ensure_ready(self) -> None:
         template_body = {
@@ -1108,6 +1156,7 @@ class ElasticsearchStore(BaseStore):
         if "session_quiet_seconds" in patch:
             cfg["session_quiet_seconds"] = max(10, min(3600, int(patch["session_quiet_seconds"])))
         self.es.index(index=CONFIG_INDEX, id="detection", document=cfg, refresh="wait_for")
+        self._det_cache_val = None
         return cfg
 
     def persist_detections(self, detections: list[dict[str, Any]]) -> None:
@@ -1115,10 +1164,24 @@ class ElasticsearchStore(BaseStore):
             return
         day = utc_now().strftime("%Y.%m.%d")
         ops: list[dict[str, Any]] = []
+        pending_sigs: dict[str, tuple[Any, ...]] = {}
         for det in detections:
-            ops.append({"index": {"_index": f"{DETECTIONS_INDEX_PREFIX}-{day}", "_id": str(det["detection_id"])}})
+            did = str(det["detection_id"])
+            sig = (
+                det.get("matched_event_count"),
+                tuple(det.get("engines") or []),
+                det.get("severity"),
+                det.get("session_status"),
+            )
+            if self._persisted_det_sigs.get(did) == sig:
+                continue
+            pending_sigs[did] = sig
+            ops.append({"index": {"_index": f"{DETECTIONS_INDEX_PREFIX}-{day}", "_id": did}})
             ops.append(det)
+        if not ops:
+            return
         self.es.bulk(operations=ops, refresh="wait_for")
+        self._persisted_det_sigs.update(pending_sigs)
 
     def list_detections(self, limit: int = 200) -> list[dict[str, Any]]:
         try:
@@ -1161,6 +1224,9 @@ class ElasticsearchStore(BaseStore):
                 )
             except Exception:
                 pass
+        self._persisted_det_sigs.clear()
+        self._det_cache_val = None
+        self._adapt_last_ts = 0.0
         self.record_system_event("data_cleared", "central", "Cleared events, detections and dead letters")
         return {"status": "cleared"}
 

@@ -103,7 +103,7 @@ python I:\Trapsig\simulator\trapsig_sim.py --lab I:\Trapsig\lab.json demo camera
 
 Walk the audience through **Main PC Browser** as it runs:
 1. **Run 1 (Before):** Modbus reads (`FC3`, `FC1`) and writes (`FC6`, `FC5`) succeed (or camera settings/firmware upload return `200 OK`).
-2. **Investigate (`:3000/investigate`):** Click your attacker IP session to show matched YAML rules + verified MITRE IDs (`T0855`, `T0836` or `T1565`, `T1105`) linked to the exact triggering events (note `ML` & `Anomaly` honestly show `Not ready (Stage 6)`).
+2. **Investigate (`:3000/investigate`):** Click your attacker IP session to show matched YAML rules + verified MITRE IDs (`T0855`, `T0836` or `T1565`, `T1105`) linked to the exact triggering events, along with `engines_agreed`, ML prediction + main contributing features, and Anomaly score (or `Not ready` if models are not loaded).
 3. **Adaptive Defence (`:3000/adaptive-defence`):** Show the chosen action (`read_only` for `(manipulation, ot)` / `(manipulation, it)`), estimated scores, and `confirmed on sensor` status.
 4. **Run 2 (After):** The terminal comparison table prints side-by-side results: reads still succeed while setpoint writes (`Modbus exception 0x04`) or camera changes (`HTTP 403 Forbidden`) are blocked!
 
@@ -120,9 +120,24 @@ python I:\Trapsig\simulator\trapsig_sim.py --lab I:\Trapsig\lab.json run ssh-int
 
 ---
 
-## Step 6 — Power Off After Demo (`Main PC PowerShell`)
+## Step 6 — Shutting Down All VMs and the Pi After the Demo
 
+Do this **in order** after finishing your demonstration so no VM stays locked and the Pi's SD card is not corrupted:
+
+### 1. Check the Pi's Current Lab IP (before stopping Central)
+In **Main PC Browser**, note the `pi` card's **Lab IP** on `http://192.168.56.10:3000/honeypots` (or check `lab.json` with `python I:\Trapsig\simulator\trapsig_sim.py --lab I:\Trapsig\lab.json targets`).
+
+### 2. Shut Down the Raspberry Pi Safely (`Main PC PowerShell`)
 ```powershell
-.\install\windows\trapsig.ps1 stop
+ssh berry@<PI_LAB_IP> "sudo poweroff"
 ```
-*(Remember to also power off the Raspberry Pi safely with `ssh berry@<PI_IP> "sudo poweroff"` before unplugging it.)*
+Wait ~10 seconds until the Pi's green activity LED stops blinking and stays off, then you can safely unplug the Pi's power cable.
+
+### 3. Shut Down All Four VMs Cleanly (`Main PC PowerShell`)
+```powershell
+cd I:\Trapsig
+.\install\windows\trapsig.ps1 stop
+Start-Sleep -Seconds 15
+.\install\windows\trapsig.ps1 status
+```
+*Success looks like:* The `--- Running ---` section at the bottom of `status` is empty (all four VMs — `trapsig-central`, `trapsig-vm-a`, `trapsig-vm-b`, `trapsig-vm-c` — powered off cleanly without locked sessions). Only turn off your phone hotspot / Wi-Fi **after** `status` shows no VMs running.

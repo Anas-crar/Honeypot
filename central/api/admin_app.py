@@ -211,7 +211,7 @@ def create_admin_app(store: BaseStore | None = None, certs_dir: Path | None = No
         sessions = active_store.list_sessions()
         return {
             "sessions": sessions,
-            "engines": engine_status_summary(),
+            "engines": engine_status_summary(active_store.models_dir),
             "rule_count": len(active_store.get_rules()),
         }
 
@@ -220,7 +220,7 @@ def create_admin_app(store: BaseStore | None = None, certs_dir: Path | None = No
         detail = active_store.get_session_detail(session_id)
         if detail is None:
             raise HTTPException(status_code=404, detail="Session not found")
-        detail["engines"] = engine_status_summary()
+        detail["engines"] = engine_status_summary(active_store.models_dir)
         return detail
 
     @app.get("/api/detections")
@@ -229,7 +229,7 @@ def create_admin_app(store: BaseStore | None = None, certs_dir: Path | None = No
         return {
             "detections": detections[:limit],
             "total": len(detections),
-            "engines": engine_status_summary(),
+            "engines": engine_status_summary(active_store.models_dir),
             "rule_count": len(active_store.get_rules()),
         }
 
@@ -237,7 +237,7 @@ def create_admin_app(store: BaseStore | None = None, certs_dir: Path | None = No
     def detection_status() -> dict[str, Any]:
         rules = active_store.get_rules()
         return {
-            "engines": engine_status_summary(),
+            "engines": engine_status_summary(active_store.models_dir),
             "rule_count": len(rules),
             "rules": [
                 {

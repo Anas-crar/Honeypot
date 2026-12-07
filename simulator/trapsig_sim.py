@@ -11,6 +11,7 @@ from typing import Any
 from scenarios import (
     SCENARIO_RUNNERS,
     SCENARIOS,
+    collect_training_runs,
     run_demo,
     run_preflight,
     sync_targets,
@@ -144,6 +145,20 @@ def _cmd_demo(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_collect(args: argparse.Namespace) -> int:
+    pack = _load_pack(Path(args.lab))
+    manifest = collect_training_runs(
+        pack,
+        repeats=int(args.repeats),
+        seed=int(args.seed),
+        pause_seconds=float(args.pause),
+    )
+    out_path = Path(args.out)
+    out_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    print(f"Collected {len(manifest['runs'])} varied lab run(s) -> {out_path}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="TRAPSIG Lab Attack Simulator")
     parser.add_argument("--lab", default="lab.json", help="Path to exported lab.json (default: ./lab.json)")
@@ -166,6 +181,12 @@ def build_parser() -> argparse.ArgumentParser:
     demo_p.add_argument("--wait", type=float, default=25.0, help="Timeout waiting for confirmed adaptation")
     demo_p.add_argument("--username", help="Optional username override")
     demo_p.add_argument("--password", help="Optional password override")
+
+    col_p = sub.add_parser("collect", help="Collect varied lab runs into a manifest for Stage 6 ML training")
+    col_p.add_argument("--repeats", type=int, default=3, help="Repeats per eligible scenario")
+    col_p.add_argument("--seed", type=int, default=42, help="Random seed for order/credential variation")
+    col_p.add_argument("--pause", type=float, default=1.0, help="Max pause between runs (seconds)")
+    col_p.add_argument("--out", default="run_manifest.json", help="Output manifest path")
     return parser
 
 
@@ -185,6 +206,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_run(args)
         if args.command == "demo":
             return _cmd_demo(args)
+        if args.command == "collect":
+            return _cmd_collect(args)
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

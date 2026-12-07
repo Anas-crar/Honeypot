@@ -23,6 +23,10 @@ Pinned versions, licences and usage across TRAPSIG.
 | `cryptography` | `50.0.2` | Apache-2.0 / BSD-3-Clause | Internal CA, server & sensor client certificate signing |
 | `httpx` | `0.29.0` | BSD-3-Clause | FastAPI TestClient & HTTP client |
 | `pytest` | `9.1.0` | MIT | Automated test runner |
+| `scikit-learn` | `1.9.1` | BSD-3-Clause | Stage 6 Logistic Regression classifier & Isolation Forest anomaly detector |
+| `numpy` | `2.5.5` | BSD-3-Clause | Numerical arrays for ML/anomaly features |
+| `scipy` | `1.18.1` | BSD-3-Clause | Scientific math runtime required by scikit-learn |
+| `joblib` | `1.6.0` | BSD-3-Clause | Versioned ML/anomaly model serialization |
 
 ## Central Web Dashboard (`central/web/package.json`)
 | Package | Pinned Version | Licence | Purpose |

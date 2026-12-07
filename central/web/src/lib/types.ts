@@ -69,12 +69,65 @@ export interface EngineState {
   ready: boolean;
   status: string;
   label: string;
+  model_version?: string | null;
+  trained_at?: string | null;
+  training_label?: string | null;
+}
+
+export interface EvaluationClassMetric {
+  precision: number;
+  recall: number;
+  f1: number;
+  support: number;
+}
+
+export interface EvaluationReport {
+  training_label: string;
+  generated_at: string;
+  data_source: string;
+  ml_model_version: string;
+  anomaly_model_version: string;
+  data_counts: {
+    total_runs: number;
+    train_runs: number;
+    test_runs: number;
+    total_sessions: number;
+    train_sessions: number;
+    test_sessions: number;
+    total_events: number;
+    zero_run_leakage: boolean;
+  };
+  metrics: {
+    accuracy: number;
+    macro_f1: number;
+    ml_false_positives_on_benign: number;
+    ml_benign_fpr: number;
+    anomaly_false_positives_on_benign: number;
+    anomaly_benign_fpr: number;
+    anomaly_attack_detection_rate: number;
+    benign_test_count: number;
+    attack_test_count: number;
+    per_class: Record<string, EvaluationClassMetric>;
+  };
+  promotion: {
+    promoted: boolean;
+    reason: string;
+  };
 }
 
 export interface EngineStatusMap {
   rules: EngineState;
   ml: EngineState;
   anomaly: EngineState;
+  evaluation?: EvaluationReport | null;
+}
+
+export interface FeatureContribution {
+  feature: string;
+  label: string;
+  value: number;
+  contribution?: number;
+  z_score?: number;
 }
 
 export interface DetectionRecord {
@@ -86,7 +139,7 @@ export interface DetectionRecord {
   rule_name: string;
   description: string;
   severity: "low" | "medium" | "high" | "critical" | string;
-  stage: "recon" | "credentials" | "intrusion" | "manipulation" | string;
+  stage: "recon" | "credentials" | "intrusion" | "manipulation" | "unusual" | string;
   mitre_id: string;
   mitre_name: string;
   mitre_tactic: string;
@@ -99,6 +152,9 @@ export interface DetectionRecord {
   last_seen?: string;
   detected_at: string;
   engines: string[];
+  ml_confidence?: number;
+  anomaly_score?: number;
+  top_features?: FeatureContribution[];
 }
 
 export interface SessionSummary {
@@ -120,6 +176,20 @@ export interface SessionSummary {
   mitre_ids: string[];
   rule_ids: string[];
   detections: DetectionRecord[];
+  ml_prediction?: {
+    predicted_stage: string;
+    confidence: number;
+    top_features: FeatureContribution[];
+    model_version: string;
+    training_label: string;
+  } | null;
+  anomaly?: {
+    is_anomaly: boolean;
+    anomaly_score: number;
+    top_features: FeatureContribution[];
+    model_version: string;
+    training_label: string;
+  } | null;
 }
 
 export interface SessionDetail {

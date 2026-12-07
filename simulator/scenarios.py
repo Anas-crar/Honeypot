@@ -127,7 +127,7 @@ def _https_central_request(
     method: str,
     path: str,
     body_obj: dict[str, Any] | None = None,
-    timeout: float = 8.0,
+    timeout: float = 12.0,
 ) -> dict[str, Any]:
     central_ip = ensure_private_ip(str(pack.get("central_lab_ip") or ""))
     port = int(pack.get("sensor_api_port", 8443))
@@ -672,4 +672,71 @@ def run_demo(
         "before": before_results,
         "after": after_results,
         "decision": confirmed_dec,
+    }
+
+
+SCENARIO_STAGE_LABEL: dict[str, str] = {
+    "benign": "benign",
+    "recon": "recon",
+    "camera-takeover": "manipulation",
+    "telnet-botnet": "intrusion",
+    "ssh-intrusion": "intrusion",
+    "plc-tamper": "manipulation",
+}
+
+
+def collect_training_runs(
+    pack: dict[str, Any],
+    *,
+    repeats: int = 3,
+    seed: int = 42,
+    pause_seconds: float = 1.5,
+) -> dict[str, Any]:
+    """Run varied-order/speed/credential simulator scenarios across live lab targets and record a run manifest."""
+    import random as _random
+    from datetime import datetime, timezone
+
+    targets = validate_lab_pack(pack)
+    running_devs = {str(t.get("device_id")) for t in targets if t.get("device_id") and t.get("lab_ip")}
+    eligible = [
+        name
+        for name, spec in SCENARIOS.items()
+        if spec.requires is None or spec.requires in running_devs
+    ]
+    if not eligible:
+        raise RuntimeError("No eligible scenarios for the current running targets in lab.json.")
+
+    rng = _random.Random(seed)
+    cred_variants: list[tuple[str, str] | None] = [
+        None,
+        ("admin", "wrong1"),
+        ("root", "123456"),
+        ("operator", "badpass"),
+    ]
+    schedule = eligible * max(1, int(repeats))
+    rng.shuffle(schedule)
+
+    runs: list[dict[str, Any]] = []
+    for idx, sc_name in enumerate(schedule, start=1):
+        start_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        creds = rng.choice(cred_variants)
+        time.sleep(rng.uniform(0.1, max(0.2, pause_seconds)))
+        steps = SCENARIO_RUNNERS[sc_name](targets, creds)
+        end_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        runs.append(
+            {
+                "run_id": f"live-{idx:04d}-{sc_name}",
+                "scenario": sc_name,
+                "label": SCENARIO_STAGE_LABEL.get(sc_name, "recon"),
+                "start_time": start_iso,
+                "end_time": end_iso,
+                "steps_total": len(steps),
+                "steps_ok": sum(1 for s in steps if s.get("ok")),
+            }
+        )
+    return {
+        "schema_version": "1.0",
+        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "training_label": "trained and tested on lab-generated data",
+        "runs": runs,
     }

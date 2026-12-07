@@ -30,6 +30,7 @@ services:
       - TRAPSIG_CERTS_DIR=/data/certs
       - TRAPSIG_LAB_IP_FILE=/data/central_lab_ip
       - TRAPSIG_DEVICES_DIR=/opt/trapsig/devices
+      - TRAPSIG_MODELS_DIR=/data/models
     ports:
       - "192.168.56.10:8000:8000"
     volumes:
@@ -52,8 +53,10 @@ services:
       - TRAPSIG_CERTS_DIR=/data/certs
       - TRAPSIG_LAB_IP_FILE=/data/central_lab_ip
       - TRAPSIG_DEVICES_DIR=/opt/trapsig/devices
+      - TRAPSIG_MODELS_DIR=/data/models
       - TRAPSIG_INSTALL_DIR=/opt/trapsig/install/sensor
       - TRAPSIG_SENSOR_FILES_DIR=/opt/trapsig/sensor
+      - TRAPSIG_MODELS_DIR=/data/models
     ports:
       - "0.0.0.0:8443:8443"
     volumes:

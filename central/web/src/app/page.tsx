@@ -95,7 +95,17 @@ export default function OverviewPage() {
         <div className="stat">
           <small>Detections</small>
           <strong>{detectionsTotal}</strong>
-          <span>{engines?.rules?.ready ? "YAML rules active (ML: not ready)" : "Rules engine checking"}</span>
+          <span>
+            {engines
+              ? [
+                  engines.rules?.ready ? "Rules" : null,
+                  engines.ml?.ready ? "ML" : "ML: not ready",
+                  engines.anomaly?.ready ? "Anomaly" : "Anomaly: not ready",
+                ]
+                  .filter(Boolean)
+                  .join(" + ")
+              : "Rules engine checking"}
+          </span>
         </div>
         <div className="stat">
           <small>Adaptations</small>
