@@ -1,0 +1,50 @@
+id: office-printer
+name: Network Printer
+vendor: Quillmark Imaging
+model: QM-M550dn
+firmware: 4.1.7
+serial: QM550-44219
+hostname: qm550-prt
+area: it
+supported_actions:
+  - observe
+  - tarpit
+  - deny_auth
+  - read_only
+  - quarantine
+requirements:
+  arches:
+    - amd64
+    - arm64
+  min_memory_mb: 256
+services:
+  - name: snmp
+    transport: udp
+    port: 161
+  - name: http
+    transport: tcp
+    port: 80
+  - name: ftp
+    transport: tcp
+    port: 21
+  - name: printer
+    transport: tcp
+    port: 9100
+credentials:
+  username: admin
+  password: qm550print
+printer:
+  toner_pct: 78
+  tray1_paper: A4-Plain
+  page_count: 14820
+  display_message: Ready
+limits:
+  max_body_bytes: 16384
+  max_header_bytes: 4096
+  connection_timeout_s: 10
+  max_conns_per_ip: 20
+  reboot_duration_s: 8
+  state_ttl_s: 3600
+  max_tracked_ips: 256
+  udp_max_pps: 15
+  udp_max_reply_bytes: 1024

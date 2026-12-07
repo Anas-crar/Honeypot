@@ -1,0 +1,47 @@
+id: voip-phone
+name: IP Phone
+vendor: Clearline Telecom
+model: CL-410P
+firmware: 8.2.0
+serial: CL410-50924
+hostname: cl410-sip01
+area: it
+supported_actions:
+  - observe
+  - tarpit
+  - deny_auth
+  - read_only
+  - quarantine
+requirements:
+  arches:
+    - amd64
+    - arm64
+  min_memory_mb: 256
+services:
+  - name: sip
+    transport: udp
+    port: 5060
+  - name: tftp
+    transport: udp
+    port: 69
+  - name: http
+    transport: tcp
+    port: 80
+credentials:
+  username: admin
+  password: cl410voip
+voip:
+  extension: "1042"
+  sip_proxy: pbx.clearline.local
+  codec: G.722
+  line_status: Registered
+limits:
+  max_body_bytes: 16384
+  max_header_bytes: 4096
+  connection_timeout_s: 10
+  max_conns_per_ip: 20
+  reboot_duration_s: 8
+  state_ttl_s: 3600
+  max_tracked_ips: 256
+  udp_max_pps: 15
+  udp_max_reply_bytes: 1024

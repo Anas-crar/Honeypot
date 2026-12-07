@@ -1,0 +1,34 @@
+# Nmap & Port Verification Output (`nas`)
+
+## Sensor VM B (`vm-b` / `amd64`, Lab IP `10.113.137.238`, scanned from `pi`)
+
+```text
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 15:28 IST
+Nmap scan report for 10.113.137.238
+Host is up (0.021s latency).
+Not shown: 65533 closed tcp ports (conn-refused)
+PORT   STATE SERVICE
+21/tcp open  ftp
+80/tcp open  http
+
+Nmap done: 1 IP address (1 host up) scanned in 9.44 seconds
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 15:28 IST
+Nmap scan report for 10.113.137.238
+Host is up (0.0083s latency).
+
+PORT   STATE SERVICE VERSION
+21/tcp open  ftp
+| fingerprint-strings:
+|   GenericLines, NULL, SMBProgNeg:
+|     220 IV-420R FTP Service Ready
+|   Help, SSLSessionReq:
+|     220 IV-420R FTP Service Ready
+|_    logged in.
+80/tcp open  http    Ironvault-DSM/5.3
+|_http-server-header: Ironvault-DSM/5.3
+|_http-title: Ironvault Storage IV-420R - NAS Login
+```
+
+### Service Notes
+- Only the two declared `device.yaml` ports are open (`21/tcp`, `80/tcp`).
+- `21/tcp` advertises `220 IV-420R FTP Service Ready` and prints a fingerprint block because unauthenticated commands prior to `USER`/`PASS` return `530 Not logged in.`.

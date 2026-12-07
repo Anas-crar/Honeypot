@@ -1,0 +1,58 @@
+# Nmap & Port Verification Output (`home-router`)
+
+## Raspberry Pi (`pi` / `arm64`, Lab IP `10.113.137.120`, scanned from `vm-a`)
+
+```text
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 09:50 UTC
+Nmap scan report for 10.113.137.120
+Host is up (0.010s latency).
+Not shown: 65532 closed tcp ports (conn-refused)
+PORT      STATE SERVICE
+53/tcp    open  domain
+80/tcp    open  http
+49152/tcp open  unknown
+
+Nmap done: 1 IP address (1 host up) scanned in 24.80 seconds
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 09:50 UTC
+Nmap scan report for 10.113.137.120
+Host is up (0.0099s latency).
+
+PORT      STATE SERVICE VERSION
+53/tcp    open  domain  dnsmasq
+80/tcp    open  http    VantaLink-Web/3.4
+|_http-server-header: VantaLink-Web/3.4
+|_http-title: VantaLink Systems VR-840AX - Router Login
+49152/tcp open  upnp
+| fingerprint-strings:
+|   FourOhFourRequest, GetRequest, HTTPOptions:
+|     HTTP/1.1 200 OK
+|     Server: Linux/5.4 UPnP/1.0 VantaLink-IGD/3.4
+|     Content-Type: text/xml; charset=utf-8
+|     Content-Length: 492
+|     Connection: close
+|_    <?xml version="1.0"?><root xmlns="urn:schemas-upnp-org:device-1-0"><specVersion><major>1</major><minor>0</minor></specVersion><device><deviceType>urn:schemas-upnp-org:device:InternetGatewayDevice:1</deviceType><friendlyName>VantaLink Systems VR-840AX</friendlyName><manufacturer>VantaLink Systems</manufacturer><modelName>VR-840AX</modelName><serialNumber>VL840-91532</serialNumber><UDN>uuid:vantalink-VL840-91532</UDN><presentationURL>http://10.113.137.120/</presentationURL></device></root>
+```
+
+```text
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 09:53 UTC
+Nmap scan report for 10.113.137.120
+Host is up (0.012s latency).
+
+PORT     STATE SERVICE VERSION
+53/udp   open  domain  dnsmasq
+1900/udp open  upnp?
+| fingerprint-strings:
+|   UPNP_MSEARCH:
+|     HTTP/1.1 200 OK
+|     CACHE-CONTROL: max-age=1800
+|     LOCATION: http://10.113.137.120:49152/rootDesc.xml
+|     SERVER: Linux/5.4 UPnP/1.0 VantaLink-IGD/3.4.2-rt
+|     ST: ssdp:all
+|     USN: uuid:vantalink-VL840-91532::ssdp:all
+MAC Address: 02:BE:77:DC:A1:C4 (Unknown)
+```
+
+### Service Notes
+- Only the declared `device.yaml` ports are open (`53/tcp`, `53/udp`, `80/tcp`, `1900/udp`, `49152/tcp`).
+- `53/tcp` and `53/udp` are matched heuristically as `dnsmasq` by Nmap; the bounded responder only resolves synthetic `.local` names and returns `NXDOMAIN` without outbound forwarding.
+- `1900/udp` (`upnp?`) and `49152/tcp` (`upnp`) advertise the matching `VantaLink Systems VR-840AX` IGD identity and serial `VL840-91532`.

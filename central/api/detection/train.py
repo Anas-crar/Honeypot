@@ -44,6 +44,18 @@ DEVICE_META: dict[str, dict[str, Any]] = {
     "dvr-recorder": {"sensor_id": "vm-a", "ip": "10.113.137.113", "http": 80, "rtsp": 554, "telnet": 23},
     "industrial-plc": {"sensor_id": "vm-b", "ip": "10.113.137.238", "http": 80, "modbus": 502, "ftp": 21},
     "edge-server": {"sensor_id": "vm-c", "ip": "10.113.137.201", "http": 80, "ssh": 22, "redis": 6379},
+    "s7-plc": {"sensor_id": "pi", "ip": "10.113.137.120", "http": 80, "s7": 102, "snmp": 161},
+    "tank-gauge": {"sensor_id": "vm-a", "ip": "10.113.137.113", "http": 80, "atg": 10001},
+    "vfd-drive": {"sensor_id": "vm-b", "ip": "10.113.137.238", "http": 80, "enip": 44818},
+    "air-handler": {"sensor_id": "vm-c", "ip": "10.113.137.201", "http": 80, "bacnet": 47808},
+    "building-controller": {"sensor_id": "vm-b", "ip": "10.113.137.238", "http": 80, "coap": 5683, "modbus": 502},
+    "hmi-panel": {"sensor_id": "vm-c", "ip": "10.113.137.201", "http": 80, "vnc": 5900},
+    "home-router": {"sensor_id": "vm-a", "ip": "10.113.137.113", "http": 80, "dns": 53, "ssdp": 1900, "upnp": 49152},
+    "iot-gateway": {"sensor_id": "vm-b", "ip": "10.113.137.238", "http": 80, "mqtt": 1883, "modbus": 502, "coap": 5683},
+    "nas": {"sensor_id": "vm-a", "ip": "10.113.137.113", "http": 80, "ftp": 21},
+    "office-printer": {"sensor_id": "vm-c", "ip": "10.113.137.201", "http": 80, "snmp": 161, "ftp": 21, "printer": 9100},
+    "voip-phone": {"sensor_id": "vm-b", "ip": "10.113.137.238", "http": 80, "sip": 5060, "tftp": 69},
+    "workstation": {"sensor_id": "vm-c", "ip": "10.113.137.201", "ssh": 22, "rdp": 3389, "vnc": 5900},
 }
 
 
@@ -118,7 +130,8 @@ def generate_varied_lab_runs(
             events: list[dict[str, Any]] = []
 
             if label == "benign":
-                safe_devices = rng.sample(list(DEVICE_META.keys()), k=rng.randint(1, 2))
+                http_devs = [d for d, m in DEVICE_META.items() if "http" in m]
+                safe_devices = rng.sample(http_devs, k=rng.randint(1, 2))
                 safe_paths = ["/", "/styles.css", "/app.js", "/health", "/snapshot.jpg", "/favicon.ico"]
                 chosen_paths = rng.sample(safe_paths, k=rng.randint(2, 5))
                 if rng.random() < 0.2:
@@ -143,56 +156,63 @@ def generate_varied_lab_runs(
                         )
                     )
                     ts += timedelta(seconds=_pace(rng, speed_profile))
-                # Occasional legitimate read-only Modbus/RTSP check or custom-user login.
-                if rng.random() < 0.35:
-                    dev = rng.choice(["industrial-plc", "ip-camera", "edge-server"])
-                    if dev == "industrial-plc":
-                        events.append(
-                            _mk_event(
-                                ts=ts,
-                                src_ip=src_ip,
-                                device_id=dev,
-                                protocol="modbus",
-                                dst_port=502,
-                                event_type="read",
-                                outcome="success",
-                                command="fc3 addr=0 count=2",
-                                run_id=run_id,
-                                label=label,
-                            )
+                # Include balanced legitimate single-read checks or normal logins across benign runs.
+                variant_b = idx % 4
+                if variant_b == 1:
+                    dev = rng.choice(["industrial-plc", "iot-gateway", "building-controller"])
+                    events.append(
+                        _mk_event(
+                            ts=ts,
+                            src_ip=src_ip,
+                            device_id=dev,
+                            protocol="modbus",
+                            dst_port=502,
+                            event_type="read",
+                            outcome="success",
+                            command="fc3 addr=0 count=2",
+                            run_id=run_id,
+                            label=label,
                         )
-                    elif dev == "ip-camera":
-                        events.append(
-                            _mk_event(
-                                ts=ts,
-                                src_ip=src_ip,
-                                device_id=dev,
-                                protocol="http",
-                                dst_port=80,
-                                event_type="auth_attempt",
-                                outcome="success",
-                                username=rng.choice(["viewer_ana", "maint_bob"]),
-                                method="POST",
-                                path="/login",
-                                run_id=run_id,
-                                label=label,
-                            )
+                    )
+                elif variant_b == 2:
+                    dev = rng.choice(["home-router", "office-printer", "s7-plc"])
+                    proto, port, cmd = (
+                        ("dns", 53, "dns_qtype1 router.local")
+                        if dev == "home-router"
+                        else ("snmp", 161, "snmp_get 1.3.6.1.2.1.1.1.0")
+                    )
+                    events.append(
+                        _mk_event(
+                            ts=ts,
+                            src_ip=src_ip,
+                            device_id=dev,
+                            protocol=proto,
+                            dst_port=port,
+                            event_type="read",
+                            outcome="success",
+                            command=cmd,
+                            run_id=run_id,
+                            label=label,
                         )
-                    else:
-                        events.append(
-                            _mk_event(
-                                ts=ts,
-                                src_ip=src_ip,
-                                device_id=dev,
-                                protocol="redis",
-                                dst_port=6379,
-                                event_type="command",
-                                outcome="success",
-                                command="PING",
-                                run_id=run_id,
-                                label=label,
-                            )
+                    )
+                elif variant_b == 3:
+                    dev = rng.choice(["ip-camera", "home-router", "nas"])
+                    events.append(
+                        _mk_event(
+                            ts=ts,
+                            src_ip=src_ip,
+                            device_id=dev,
+                            protocol="http",
+                            dst_port=80,
+                            event_type="auth_attempt",
+                            outcome="success",
+                            username=rng.choice(["viewer_ana", "maint_bob"]),
+                            method="POST",
+                            path="/login",
+                            run_id=run_id,
+                            label=label,
                         )
+                    )
 
             elif label == "recon":
                 devs = rng.sample(list(DEVICE_META.keys()), k=rng.randint(2, 4))
@@ -200,9 +220,9 @@ def generate_varied_lab_runs(
                 probe_paths = ["/admin", "/cgi-bin/login", "/api/system", "/onvif/device_service", "/.env"]
                 for dev in devs:
                     meta = DEVICE_META[dev]
-                    port_items = [(k, v) for k, v in meta.items() if k in ("http", "rtsp", "telnet", "modbus", "ftp", "ssh", "redis")]
+                    port_items = [(k, v) for k, v in meta.items() if k not in ("sensor_id", "ip")]
                     rng.shuffle(port_items)
-                    for proto, port in port_items[: rng.randint(2, len(port_items))]:
+                    for proto, port in port_items[: rng.randint(2, min(4, len(port_items)))]:
                         events.append(
                             _mk_event(
                                 ts=ts,
@@ -217,32 +237,40 @@ def generate_varied_lab_runs(
                             )
                         )
                         ts += timedelta(seconds=_pace(rng, speed_profile))
-                    for path in rng.sample(probe_paths, k=rng.randint(2, 4)):
-                        events.append(
-                            _mk_event(
-                                ts=ts,
-                                src_ip=src_ip,
-                                device_id=dev,
-                                protocol="http",
-                                dst_port=80,
-                                event_type="http_request",
-                                outcome="failure",
-                                method="GET",
-                                path=path,
-                                run_id=run_id,
-                                label=label,
+                    if "http" in meta:
+                        for path in rng.sample(probe_paths, k=rng.randint(2, 4)):
+                            events.append(
+                                _mk_event(
+                                    ts=ts,
+                                    src_ip=src_ip,
+                                    device_id=dev,
+                                    protocol="http",
+                                    dst_port=80,
+                                    event_type="http_request",
+                                    outcome="failure",
+                                    method="GET",
+                                    path=path,
+                                    run_id=run_id,
+                                    label=label,
+                                )
                             )
-                        )
-                        ts += timedelta(seconds=_pace(rng, speed_profile))
+                            ts += timedelta(seconds=_pace(rng, speed_profile))
 
             elif label == "credentials":
-                dev = rng.choice(["ip-camera", "dvr-recorder", "edge-server", "industrial-plc"])
                 proto_map = {
                     "ip-camera": ("http", 80, "admin"),
                     "dvr-recorder": ("telnet", 23, "admin"),
                     "edge-server": ("ssh", 22, "sysadmin"),
                     "industrial-plc": ("ftp", 21, "operator"),
+                    "home-router": ("http", 80, "admin"),
+                    "nas": ("ftp", 21, "nasadmin"),
+                    "office-printer": ("http", 80, "admin"),
+                    "voip-phone": ("sip", 5060, "admin"),
+                    "workstation": ("ssh", 22, "analyst"),
+                    "hmi-panel": ("vnc", 5900, "operator"),
+                    "iot-gateway": ("mqtt", 1883, "operator"),
                 }
+                dev = rng.choice(list(proto_map.keys()))
                 proto, port, default_user = proto_map[dev]
                 bad_users = rng.sample(["root", "admin", "guest", "support", "user", "test", "ftp"], k=rng.randint(3, 6))
                 for uname in bad_users:
@@ -278,8 +306,12 @@ def generate_varied_lab_runs(
                     )
 
             elif label == "intrusion":
-                dev = rng.choice(["dvr-recorder", "edge-server"])
-                proto, port, uname = ("telnet", 23, "admin") if dev == "dvr-recorder" else ("ssh", 22, "sysadmin")
+                dev = rng.choice(["dvr-recorder", "edge-server", "workstation"])
+                proto, port, uname = (
+                    ("telnet", 23, "admin")
+                    if dev == "dvr-recorder"
+                    else ("ssh", 22, "analyst" if dev == "workstation" else "sysadmin")
+                )
                 # Optional short auth prelude before post-auth commands / downloads.
                 for bad_u in rng.sample(["root", "admin", "user"], k=rng.randint(1, 2)):
                     events.append(
@@ -372,7 +404,7 @@ def generate_varied_lab_runs(
                         )
 
             elif label == "manipulation":
-                variant = rng.choice(["plc", "camera", "redis"])
+                variant = rng.choice(["plc", "camera", "redis", "building_ot", "office_net"])
                 if variant == "plc":
                     ops = [
                         ("read", "fc3 addr=0 count=5"),
@@ -454,6 +486,56 @@ def generate_varied_lab_runs(
                                 label=label,
                             )
                         )
+                elif variant == "building_ot":
+                    dev = rng.choice(["building-controller", "iot-gateway", "s7-plc", "vfd-drive", "air-handler", "tank-gauge"])
+                    proto_ops = {
+                        "building-controller": [("coap", 5683, "read", "GET /status"), ("coap", 5683, "write", "PUT /control"), ("modbus", 502, "write", "fc6 addr=2 val=285")],
+                        "iot-gateway": [("coap", 5683, "read", "GET /.well-known/core"), ("mqtt", 1883, "write", "PUBLISH field/relay"), ("modbus", 502, "write", "fc6 addr=2 val=0")],
+                        "s7-plc": [("s7", 102, "read", "s7_read area=0x84"), ("s7", 102, "write", "s7_write db=1 off=0"), ("snmp", 161, "write", "snmp_set")],
+                        "vfd-drive": [("enip", 44818, "read", "ListIdentity"), ("enip", 44818, "write", "cip_set freq=575")],
+                        "air-handler": [("bacnet", 47808, "read", "Who-Is"), ("bacnet", 47808, "write", "WriteProperty setpoint=24.0")],
+                        "tank-gauge": [("atg", 10001, "read", "I20100"), ("atg", 10001, "write", "S60200")],
+                    }
+                    for proto, port, etype, cmd in proto_ops[dev]:
+                        events.append(
+                            _mk_event(
+                                ts=ts,
+                                src_ip=src_ip,
+                                device_id=dev,
+                                protocol=proto,
+                                dst_port=port,
+                                event_type=etype,
+                                outcome="success",
+                                command=cmd,
+                                run_id=run_id,
+                                label=label,
+                            )
+                        )
+                        ts += timedelta(seconds=_pace(rng, speed_profile))
+                elif variant == "office_net":
+                    dev = rng.choice(["home-router", "nas", "office-printer", "voip-phone"])
+                    net_ops = {
+                        "home-router": [("ssdp", 1900, "read", "M-SEARCH upnp:rootdevice"), ("upnp", 49152, "write", "AddPortMapping")],
+                        "nas": [("ftp", 21, "command", "PWD"), ("ftp", 21, "upload_attempt", "STOR payload.bin"), ("http", 80, "write", "POST /shares")],
+                        "office-printer": [("snmp", 161, "read", "snmp_get"), ("printer", 9100, "write", "RAW_PRINT_JOB")],
+                        "voip-phone": [("sip", 5060, "read", "SIP OPTIONS"), ("tftp", 69, "write", "TFTP WRQ cl410.cfg")],
+                    }
+                    for proto, port, etype, cmd in net_ops[dev]:
+                        events.append(
+                            _mk_event(
+                                ts=ts,
+                                src_ip=src_ip,
+                                device_id=dev,
+                                protocol=proto,
+                                dst_port=port,
+                                event_type=etype,
+                                outcome="success",
+                                command=cmd,
+                                run_id=run_id,
+                                label=label,
+                            )
+                        )
+                        ts += timedelta(seconds=_pace(rng, speed_profile))
                 else:
                     for cmd in rng.sample(["SET edge:mode override", "CONFIG SET dir /tmp", "FLUSHALL"], k=2):
                         events.append(

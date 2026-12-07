@@ -1,0 +1,38 @@
+# Nmap & Port Verification Output (`workstation`)
+
+## Sensor VM C (`vm-c` / `amd64`, Lab IP `10.113.137.201`, scanned from `pi`)
+
+```text
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 15:39 IST
+Nmap scan report for 10.113.137.201
+Host is up (0.021s latency).
+Not shown: 65532 closed tcp ports (conn-refused)
+PORT     STATE SERVICE
+22/tcp   open  ssh
+3389/tcp open  ms-wbt-server
+5900/tcp open  vnc
+
+Nmap done: 1 IP address (1 host up) scanned in 10.90 seconds
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 15:39 IST
+Nmap scan report for 10.113.137.201
+Host is up (0.029s latency).
+
+PORT     STATE SERVICE       VERSION
+22/tcp   open  ssh           OpenSSH 9.2p1 Debian 2+deb12u3 (protocol 2.0)
+| ssh-hostkey:
+|   2048 63:0e:46:ae:c9:88:b1:8e:9c:f1:43:91:0e:84:9b:ba (RSA)
+|   256 dc:ab:21:f8:83:5f:2b:68:d5:e7:2b:82:53:f3:a4:b7 (ECDSA)
+|_  256 2c:6a:be:ec:c3:82:34:99:18:b6:26:92:c5:da:0b:26 (ED25519)
+3389/tcp open  ms-wbt-server
+5900/tcp open  vnc           VNC (protocol 3.8)
+| vnc-info:
+|   Protocol version: 3.8
+|   Security types:
+|_    VNC Authentication (2)
+Service Info: OS: Linux; CPE: cpe:/o:linux:linux_kernel
+```
+
+### Service Notes
+- Only the three declared `device.yaml` ports are open (`22/tcp`, `3389/tcp`, `5900/tcp`); HTTP `80/tcp` is intentionally absent per spec Section 7.
+- `22/tcp` runs Cowrie with generated unique host keys and `OpenSSH 9.2p1 Debian 2+deb12u3`.
+- `3389/tcp` returns a standard RDP X.224 Connection Confirm (`0xD0`) without exposing a remote desktop; `5900/tcp` advertises RFB `3.8` (`VNC Authentication (2)`).

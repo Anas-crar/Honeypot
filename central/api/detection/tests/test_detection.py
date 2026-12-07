@@ -325,6 +325,12 @@ RULE_CASES: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {
         ],
         [_ev(offset_s=0, device_id="hmi-panel", protocol="vnc", dst_port=5900, event_type="connect", command="VNC connect")],
     ),
+    "R25_network_service_tamper": (
+        [
+            _ev(offset_s=0, device_id="iot-gateway", protocol="mqtt", dst_port=1883, event_type="write", command="PUBLISH field/relay"),
+        ],
+        [_ev(offset_s=0, device_id="iot-gateway", protocol="mqtt", dst_port=1883, event_type="read", command="SUBSCRIBE field/#")],
+    ),
 }
 
 

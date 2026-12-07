@@ -1,0 +1,48 @@
+# Nmap & Port Verification Output (`office-printer`)
+
+## Sensor VM C (`vm-c` / `amd64`, Lab IP `10.113.137.201`, scanned from `pi`)
+
+```text
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 15:31 IST
+Nmap scan report for 10.113.137.201
+Host is up (0.014s latency).
+Not shown: 65532 closed tcp ports (conn-refused)
+PORT     STATE SERVICE
+21/tcp   open  ftp
+80/tcp   open  http
+9100/tcp open  jetdirect
+
+Nmap done: 1 IP address (1 host up) scanned in 11.32 seconds
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 15:31 IST
+Nmap scan report for 10.113.137.201
+Host is up (0.023s latency).
+
+PORT     STATE SERVICE    VERSION
+21/tcp   open  ftp
+| fingerprint-strings:
+|   GenericLines, NULL, SMBProgNeg:
+|     220 QM-M550dn FTP Service Ready
+|   Help, SSLSessionReq:
+|     220 QM-M550dn FTP Service Ready
+|_    logged in.
+80/tcp   open  http       Quillmark-JetWeb/4.1
+|_http-server-header: Quillmark-JetWeb/4.1
+|_http-title: Quillmark Imaging QM-M550dn - Printer Login
+9100/tcp open  jetdirect?
+```
+
+```text
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 15:33 IST
+Nmap scan report for 10.113.137.201
+Host is up (0.017s latency).
+
+PORT    STATE SERVICE VERSION
+161/udp open  snmp    SNMPv1 server (public)
+MAC Address: EC:2E:98:45:7E:BB (AzureWave Technology)
+Service Info: Host: qm550-prt
+```
+
+### Service Notes
+- Only the four declared `device.yaml` ports are open (`21/tcp`, `80/tcp`, `9100/tcp`, `161/udp`).
+- `9100/tcp` shows `jetdirect?` because raw JetDirect sockets only respond to explicit `@PJL INFO` queries and remain silent on non-PJL print streams.
+- `161/udp` identifies as `SNMPv1 server (public)` reporting host `qm550-prt`.

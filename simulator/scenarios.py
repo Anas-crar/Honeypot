@@ -234,18 +234,40 @@ def run_preflight(pack: dict[str, Any], wait_seconds: float = 15.0) -> dict[str,
     steps: list[dict[str, Any]] = []
     for target in running:
         ip = ensure_private_ip(str(target["lab_ip"]))
-        http_port = _port_of(target, "http", 80)
-        try:
-            status, _, _ = _http_call(
-                ip,
-                http_port,
-                "GET",
-                f"/?preflight={marker}",
-                headers={"User-Agent": f"trapsig-preflight/{marker}"},
-            )
-            steps.append({"device_id": target["device_id"], "ip": ip, "port": http_port, "http_status": status})
-        except Exception as exc:
-            steps.append({"device_id": target["device_id"], "ip": ip, "port": http_port, "error": str(exc)})
+        port_names = {str(p.get("name", "")).lower(): int(p.get("port", 0)) for p in target.get("ports") or []}
+        if not port_names or "http" in port_names:
+            http_port = port_names.get("http", 80)
+            try:
+                status, _, _ = _http_call(
+                    ip,
+                    http_port,
+                    "GET",
+                    f"/?preflight={marker}",
+                    headers={"User-Agent": f"trapsig-preflight/{marker}"},
+                )
+                steps.append({"device_id": target["device_id"], "ip": ip, "port": http_port, "http_status": status})
+            except Exception as exc:
+                steps.append({"device_id": target["device_id"], "ip": ip, "port": http_port, "error": str(exc)})
+        elif "rdp" in port_names:
+            rdp_port = port_names["rdp"]
+            try:
+                body = f"Cookie: mstshash={marker}\r\n".encode("ascii") + struct.pack(">BBHI", 1, 0, 8, 0)
+                cotp = struct.pack(">BBHHB", 6 + len(body), 0xE0, 0, 0x1111, 0) + body
+                pkt = struct.pack(">BBH", 3, 0, 4 + len(cotp)) + cotp
+                with socket.create_connection((ip, rdp_port), timeout=5.0) as sock:
+                    sock.sendall(pkt)
+                    resp = sock.recv(64)
+                steps.append({"device_id": target["device_id"], "ip": ip, "port": rdp_port, "http_status": f"RDP {len(resp)}B"})
+            except Exception as exc:
+                steps.append({"device_id": target["device_id"], "ip": ip, "port": rdp_port, "error": str(exc)})
+        else:
+            first_port = next(iter(port_names.values()), 22)
+            try:
+                with socket.create_connection((ip, first_port), timeout=5.0) as sock:
+                    banner = sock.recv(64)
+                steps.append({"device_id": target["device_id"], "ip": ip, "port": first_port, "http_status": f"TCP {len(banner)}B"})
+            except Exception as exc:
+                steps.append({"device_id": target["device_id"], "ip": ip, "port": first_port, "error": str(exc)})
 
     deadline = time.monotonic() + wait_seconds
     last_check: dict[str, Any] = {}

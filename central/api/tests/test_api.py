@@ -622,7 +622,14 @@ def test_admin_devices_catalog_includes_all_stage7_devices(tmp_path: Path) -> No
         "air-handler",
         "building-controller",
         "hmi-panel",
+        "home-router",
+        "iot-gateway",
+        "nas",
+        "office-printer",
+        "voip-phone",
+        "workstation",
     }
+    assert len(expected) == 16
     assert expected.issubset(by_id.keys())
     for dev_id in expected:
         archs = by_id[dev_id]["requirements"]["arches"]

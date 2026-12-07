@@ -222,3 +222,68 @@ async def test_building_attack_scenario_and_read_only_adaptation(tmp_path: Path)
         assert not after[3]["ok"] and not after[4]["ok"]
     finally:
         await device.stop()
+
+
+@pytest.mark.asyncio
+async def test_preflight_supports_non_http_workstation_over_rdp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    import importlib.util
+
+    import scenarios as sc
+
+    ws_dir = SIM_DIR.parent / "devices" / "workstation"
+    spec = importlib.util.spec_from_file_location("ws_app_mod", ws_dir / "service" / "app.py")
+    assert spec and spec.loader
+    ws_mod = importlib.util.module_from_spec(spec)
+    sys.modules["ws_app_mod"] = ws_mod
+    spec.loader.exec_module(ws_mod)
+
+    log_file = tmp_path / "ws_events.jsonl"
+    settings = ws_mod.load_settings(ws_dir / "device.yaml")
+    logger = ws_mod.EventLogger(log_file, sensor_id="vm-c", device_id="workstation", device_ip="127.0.0.1")
+    dev = ws_mod.WorkstationDevice(
+        settings,
+        logger,
+        rdp_port_override=0,
+        vnc_port_override=0,
+        action_policy=ws_mod.ActionPolicyStore(policy_path=tmp_path / "actions.json"),
+    )
+    await dev.start("127.0.0.1", start_cowrie=False)
+    try:
+        sys.path.insert(0, str(SIM_DIR.parent / "central" / "api"))
+        from store import InMemoryStore  # noqa: E402
+
+        store = InMemoryStore(devices_dir=SIM_DIR.parent / "devices")
+        store.sensors["vm-c"] = {
+            "sensor_id": "vm-c",
+            "desired_device": "workstation",
+            "running_device": "workstation",
+            "lab_ip": "127.0.0.1",
+            "device_status": "running",
+            "last_seen": "2099-01-01T00:00:00Z",
+        }
+
+        def fake_central(_pack: dict, _method: str, _path: str, body: dict | None = None) -> dict:
+            marker = str((body or {}).get("marker", ""))
+            docs = [json.loads(ln) for ln in log_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            store.ingest_event_batch("vm-c", docs)
+            return store.check_preflight_marker(marker)
+
+        monkeypatch.setattr(sc, "_https_central_request", fake_central)
+        pack = {
+            "central_lab_ip": "10.113.137.47",
+            "token": "tok",
+            "targets": [
+                {
+                    "sensor_id": "vm-c",
+                    "device_id": "workstation",
+                    "lab_ip": "127.0.0.1",
+                    "ports": [{"name": "rdp", "port": dev.rdp_port, "protocol": "tcp"}],
+                }
+            ],
+        }
+        res = await asyncio.to_thread(sc.run_preflight, pack, 3.0)
+        assert res["ok"] is True
+        assert res["confirmed_devices"] == ["workstation"]
+    finally:
+        await dev.stop()

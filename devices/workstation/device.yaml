@@ -1,0 +1,49 @@
+id: workstation
+name: Engineering Workstation
+vendor: Bramble Compute
+model: BC-WS50
+firmware: 12.6-workstation
+serial: BCW50-77312
+hostname: eng-ws-01
+area: it
+supported_actions:
+  - observe
+  - tarpit
+  - deny_auth
+  - quarantine
+requirements:
+  arches:
+    - amd64
+    - arm64
+  min_memory_mb: 512
+services:
+  - name: ssh
+    transport: tcp
+    port: 22
+  - name: rdp
+    transport: tcp
+    port: 3389
+  - name: vnc
+    transport: tcp
+    port: 5900
+credentials:
+  username: analyst
+  password: bramblews50
+cowrie:
+  ssh_enabled: true
+  ssh_port: 22
+  telnet_enabled: false
+  ssh_version: SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3
+  kernel_version: 6.1.0-21-amd64
+  kernel_build: "#1 SMP PREEMPT_DYNAMIC Debian 6.1.90-1"
+  arch: x86_64
+  ciphers: aes128-gcm@openssh.com,aes256-gcm@openssh.com,chacha20-poly1305@openssh.com,aes128-ctr,aes256-ctr
+  kex: curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,diffie-hellman-group14-sha256
+limits:
+  max_body_bytes: 16384
+  max_header_bytes: 4096
+  connection_timeout_s: 10
+  max_conns_per_ip: 20
+  reboot_duration_s: 8
+  state_ttl_s: 3600
+  max_tracked_ips: 256

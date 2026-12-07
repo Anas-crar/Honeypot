@@ -1,0 +1,54 @@
+id: home-router
+name: Wireless Router
+vendor: VantaLink Systems
+model: VR-840AX
+firmware: 3.4.2-rt
+serial: VL840-91532
+hostname: vr840-gw
+area: it
+supported_actions:
+  - observe
+  - tarpit
+  - deny_auth
+  - read_only
+  - quarantine
+requirements:
+  arches:
+    - amd64
+    - arm64
+  min_memory_mb: 256
+services:
+  - name: http
+    transport: tcp
+    port: 80
+  - name: dns
+    transport: udp
+    port: 53
+  - name: dns-tcp
+    transport: tcp
+    port: 53
+  - name: ssdp
+    transport: udp
+    port: 1900
+  - name: upnp
+    transport: tcp
+    port: 49152
+credentials:
+  username: admin
+  password: vl840router
+router:
+  ssid: VantaLink-Guest
+  channel: 36
+  dhcp_subnet: 192.168.10.0/24
+  wan_ip: 100.64.18.42
+  dns_upstream: 192.168.10.1
+limits:
+  max_body_bytes: 16384
+  max_header_bytes: 4096
+  connection_timeout_s: 10
+  max_conns_per_ip: 20
+  reboot_duration_s: 8
+  state_ttl_s: 3600
+  max_tracked_ips: 256
+  udp_max_pps: 15
+  udp_max_reply_bytes: 1024

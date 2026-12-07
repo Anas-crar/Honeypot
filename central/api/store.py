@@ -640,7 +640,10 @@ class BaseStore:
         matched_events = [
             ev
             for ev in events
-            if marker in str(ev.get("path", "")) or marker in str(ev.get("user_agent", ""))
+            if marker in str(ev.get("path", ""))
+            or marker in str(ev.get("user_agent", ""))
+            or marker in str(ev.get("details", ""))
+            or marker in str(ev.get("username", ""))
         ]
         confirmed_set = {str(ev.get("device_id")) for ev in matched_events if ev.get("device_id")}
         confirmed = [d for d in expected if d in confirmed_set]

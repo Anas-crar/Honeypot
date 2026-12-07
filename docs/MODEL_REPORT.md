@@ -1,15 +1,15 @@
-# TRAPSIG Stage 6 Model Evaluation Report
+# TRAPSIG Stage 6/8 Model Evaluation Report
 
 **Label:** trained and tested on lab-generated data
-**Generated:** 2026-12-07T07:18:18Z
-**Data Source:** `lab_scenario_generator` (run inside `trapsig-admin-api` on Central VM)
-**ML Model Version:** `ml-20261207-071818`
-**Anomaly Model Version:** `anom-20261207-071818`
+**Generated:** 2026-12-07T09:48:26Z
+**Data Source:** `lab_scenario_generator` across all 16 device types (run inside `trapsig-admin-api` on Central VM)
+**ML Model Version:** `ml-20261207-094825`
+**Anomaly Model Version:** `anom-20261207-094825`
 
 ## Dataset & Whole-Run Split
 - Total runs: **96** (train: 72, test: 24)
 - Total sessions: **96** (train: 72, test: 24)
-- Total events: **648**
+- Total events: **633**
 - Whole-run split verified (zero `run_id` overlap): **True**
 
 ## Held-Out Test Metrics (ML Logistic Regression)
@@ -31,4 +31,4 @@
 
 ## Model Comparison & Promotion Gate
 - **Promoted:** `True`
-- **Reason:** Promoted initial model bundle (ML macro F1=1.000, ML benign FPR=0.000, Anomaly benign FPR=0.000).
+- **Reason:** Promoted: candidate ML macro F1=1.000 (active 0.911), ML benign FPR=0.000 (active 0.000), Anomaly benign FPR=0.000 (active 0.000).

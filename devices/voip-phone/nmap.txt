@@ -1,0 +1,38 @@
+# Nmap & Port Verification Output (`voip-phone`)
+
+## Raspberry Pi (`pi` / `arm64`, Lab IP `10.113.137.120`, scanned from `vm-a`)
+
+```text
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 10:05 UTC
+Nmap scan report for 10.113.137.120
+Host is up (0.0099s latency).
+Not shown: 65534 closed tcp ports (conn-refused)
+PORT   STATE SERVICE
+80/tcp open  http
+
+Nmap done: 1 IP address (1 host up) scanned in 26.20 seconds
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 10:06 UTC
+Nmap scan report for 10.113.137.120
+Host is up (0.0096s latency).
+
+PORT   STATE SERVICE VERSION
+80/tcp open  http    Clearline-Web/8.2
+|_http-server-header: Clearline-Web/8.2
+|_http-title: Clearline Telecom CL-410P - Phone Login
+```
+
+```text
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 10:08 UTC
+Nmap scan report for 10.113.137.120
+Host is up (0.12s latency).
+
+PORT     STATE SERVICE VERSION
+69/udp   open  tftp
+5060/udp open  sip     Clearline Telecom CL-410P/8.2.0 (Status: 200 OK)
+MAC Address: 02:BE:77:DC:A1:C4 (Unknown)
+```
+
+### Service Notes
+- Only the three declared `device.yaml` ports are open (`80/tcp`, `69/udp`, `5060/udp`).
+- `5060/udp` identifies cleanly as `sip Clearline Telecom CL-410P/8.2.0 (Status: 200 OK)`.
+- `69/udp` responds as bounded read-only TFTP (`File not found` on invalid probes).

@@ -1,0 +1,23 @@
+id: R25_network_service_tamper
+name: Network Service Write or Configuration Tampering
+description: Source issued a state-changing write or upload over UPnP, MQTT, TFTP, DNS, SIP, or raw print ports.
+severity: high
+stage: manipulation
+mitre_id: T1565
+mitre_name: Data Manipulation
+mitre_tactic: Impact
+match:
+  filter:
+    protocol:
+      - dns
+      - ssdp
+      - upnp
+      - mqtt
+      - sip
+      - tftp
+      - printer
+      - rdp
+    event_type:
+      - write
+      - upload_attempt
+  min_events: 1

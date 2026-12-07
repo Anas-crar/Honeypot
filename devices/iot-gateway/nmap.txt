@@ -1,0 +1,45 @@
+# Nmap & Port Verification Output (`iot-gateway`)
+
+## Sensor VM A (`vm-a` / `amd64`, Lab IP `10.113.137.113`, scanned from `pi`)
+
+```text
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 15:25 IST
+Nmap scan report for 10.113.137.113
+Host is up (0.018s latency).
+Not shown: 65532 closed tcp ports (conn-refused)
+PORT     STATE SERVICE
+80/tcp   open  http
+502/tcp  open  mbap
+1883/tcp open  mqtt
+
+Nmap done: 1 IP address (1 host up) scanned in 9.26 seconds
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 15:25 IST
+Nmap scan report for 10.113.137.113
+Host is up (0.012s latency).
+
+PORT     STATE SERVICE VERSION
+80/tcp   open  http    Canopy-GW/2.9
+|_http-server-header: Canopy-GW/2.9
+|_http-title: Canopy Edge Systems CE-GW90 - Gateway Login
+502/tcp  open  modbus  Modbus TCP
+1883/tcp open  mqtt
+|_mqtt-subscribe: Failed to receive control packet from server.
+```
+
+```text
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-07 15:27 IST
+Nmap scan report for 10.113.137.113
+Host is up (1.1s latency).
+
+PORT     STATE SERVICE VERSION
+5683/udp open  coap
+| fingerprint-strings:
+|   coap-request:
+|_    </status>;rt="gw.status",</nodes>;rt="gw.nodes"
+MAC Address: EC:2E:98:45:7E:BB (AzureWave Technology)
+```
+
+### Service Notes
+- Only the declared `device.yaml` ports are open (`80/tcp`, `502/tcp`, `1883/tcp`, `5683/udp`).
+- `1883/tcp` reports `_mqtt-subscribe: Failed to receive control packet from server.` because Nmap's uncredentialed `mqtt-subscribe.nse` script expects unsolicited `$SYS/#` broker publications after `SUBSCRIBE`.
+- `5683/udp` identifies cleanly as `coap` returning `</status>;rt="gw.status",</nodes>;rt="gw.nodes"`.
