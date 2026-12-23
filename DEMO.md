@@ -14,6 +14,26 @@ Exact step-by-step commands, **what to say** to your audience, **where to look**
 
 ---
 
+## Quick Start — One-Command Pre-Demo Check (`Main PC PowerShell`)
+
+Run this before a demo to start the VMs, wait for Central health, run all doctor checks (including central VM root disk `< 85%`), wait for `pi`, `vm-a`, `vm-b`, and `vm-c`, apply the demo set, verify rules/ML/anomaly readiness, run simulator `sync` and `preflight`, and (after your `YES` confirmation) turn Demo Mode ON, clear events/detections, reset adaptation scores, and wait until all sensors clear active policies:
+
+```powershell
+cd I:\Trapsig
+.\install\windows\trapsig.ps1 demo-ready
+```
+
+Notes:
+- The script does **not** power on the **Pi** automatically; it prints a prompt and waits for you to power it on.
+- SSH uses `ssh -t` so any machine that asks for a `sudo`/SSH password (`debian` on VMs, `berry` on the Pi) prompts interactively; the script prints which machine is asking beforehand.
+- Main PC `[WARN]` items (e.g. RAM below 2560 MB or AC sleep timeout) print a fix without blocking `READY`. Only `[FAIL]` gives `NOT READY` (exit code `1`).
+- Declining the Step 7 confirmation changes and clears nothing, prints `NOT READY: screen not reset`, and exits with code `1`.
+- Running `demo-ready` twice in a row is safe; it never retrains or deletes models and preserves decision history.
+
+The manual steps below remain available if you need to run or troubleshoot a single step.
+
+---
+
 ## Step 1 — Start the Lab & Verify Readiness (`Main PC PowerShell`)
 
 ```powershell
