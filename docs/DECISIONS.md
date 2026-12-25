@@ -205,9 +205,29 @@ All results below are **tested by the owner on hardware** unless explicitly mark
   - **Central VM Disk & NEM Lockup:** `docker builder prune -af` reclaimed `1.838 GB`, lowering root disk from `92%` to **`76%`** (`2.2G` free); Elasticsearch recovered from `red` (`3` unassigned primaries) to **`yellow`** (`16` active primary shards, `0` unassigned primaries). One NEM CPU soft lockup (`watchdog: BUG: soft lockup - CPU#1 stuck for 21s! [containerd-shim:3531]`) occurred when all 3 sensor VMs restarted simultaneously; hard power-cycle restored normal operation.
 - **Verification Status:**
   - **Tested here:** `tests/test_trapsig_ps1.py` (3/3 AST + contract + negative tests passed via Python).
-  - **Tested by owner on hardware:**
+  - **Tested by owner on Main PC & hardware:**
+    - `python -m pytest tests/test_trapsig_ps1.py tests/test_security_stage9.py -v`: **`7 passed in 5.16s`**.
     - Decline test (`n` at Step 7): `27 passed, 1 warnings, 1 failed`, `NOT READY: screen not reset`, `exit=1`.
     - Run 1 (`yes` at Step 7): `31 passed, 1 warnings, 0 failed`, `status=cleared`, `All 4 sensors confirmed nonce=13`, `OVERALL: READY`, `exit=0`.
     - Run 2 (`yes` at Step 7): `31 passed, 1 warnings, 0 failed`, `status=cleared`, `All 4 sensors confirmed nonce=14`, `OVERALL: READY`, `exit=0`.
     - `Main PC` doctor `5/5` (`Free RAM: 3115–3129 MB`), `central VM` doctor `7/7` (disk `76%`), `sensor VM A/B/C` + `Pi` all `9/9`, all 4 demo-set devices running, `25` rules + `ml-20261207-094825` + `anom-20261207-094825` ready, `sync` & `preflight` 4/4 confirmed in Central ES.
-  - **Not tested:** `pytest tests/test_security_stage9.py` in this Python 3.12 env (`pytest`/`pyyaml` not installed), cold-boot VM start during `demo-ready` after Option A edit, and deploying Stage 9 to **central VM** via `trapsig.ps1 update` (deferred until owner wants it).
+  - **Not tested:** cold-boot VM start during `demo-ready` after Option A edit, and deploying Stage 9 to **central VM** via `trapsig.ps1 update` (deferred until owner wants it).
+
+## Separate Attacker VM (`trapsig-attacker` / `add-attacker`, Dec 24–25, 2026)
+- **Scope & Constraints:** Clones `stage0-test` into `trapsig-attacker` (`1 CPU`, `768 MB RAM`, `--nic1 bridged --nicpromisc1 deny --nic2 none --nic3 none --nic4 none`). No Host-Only adapter, no Docker installed by script, no `trapsig-sensor`, no Filebeat, no join code. Transfers `simulator/` and `lab.json` over bridged lab Wi-Fi via `scp` (never reads/prints `lab.json` token, sets `chmod 600 ~/trapsig-sim/lab.json` immediately) and installs `simulator/requirements.txt` into `~/trapsig-sim/.venv`.
+- **Lifecycle Choice (Q2):** Owner asked me to choose; `stop` gracefully powers off `trapsig-attacker` if running (prevents forgotten VMs during sleep/hotspot changes), while `start`, `uninstall`, and `demo-ready` are untouched to avoid unnecessary RAM load on **Main PC**.
+- **RAM Guard (Q3):** `add-attacker` warns and requires typing `YES` when free RAM on **Main PC** is below `3328 MB` (`2560 MB` base target + `768 MB`), with an extra critical warning below `1536 MB` due to the earlier **central VM** soft lockup.
+- **No Logic/Central Changes:** Zero edits to `devices/`, `sensor/`, `central/`, or `simulator/`; **central VM** is not rebuilt or updated.
+- **PowerShell 5.1 SSH Quoting Fix:** Initial hardware run hit `bash: -c: line 7: syntax error near unexpected token '('` because PowerShell 5.1 stripped inner double quotes on multiline `ssh` args. Fixed by base64-encoding the remote script into `~/trapsig-attacker-install.sh` (deleted right after running) with a regression assertion in `tests/test_trapsig_ps1.py`.
+- **Inherited `docker0` & Dynamic Hotspot Subnet:** `stage0-test` already had Docker installed (`docker0 DOWN 172.17.0.1/16`), flagged honestly by the script warning; removal is deferred until owner approves. Hotspot subnet shifted from `10.26.171.x` (Dec 24) to `10.100.223.x` (Dec 25): `trapsig-attacker` received `10.100.223.28`, **central VM** lab IP `10.100.223.47`, **Pi** `10.100.223.236`, **vm-a** `.113`, **vm-b** `.238`, **vm-c** `.201`.
+- **Minor Cosmetic Note:** `sudo: unable to resolve host trapsig-attacker` (missing `/etc/hosts` entry after `hostnamectl`) is harmless; `apt-get install python3-pip` pulled `build-essential`/`gcc` (~85 MB) because `--no-install-recommends` wasn't passed.
+- **Verification Status:**
+  - **Tested here:** `pytest tests/test_trapsig_ps1.py -v` (`4 passed`), `tests/test_security_stage9.py` (`4 passed`), `simulator/tests/test_simulator.py` (`4 passed` sync; `2` async tests failed only because `pytest-asyncio` is absent in system Python), and `Test-SafeLabIpv4` PowerShell checks.
+  - **Tested by owner on hardware (Dec 24–25, 2026):**
+    - RAM guard (`2669 MB < 3328 MB` prompted `YES`), clone with `nic2=none`, bridged Wi-Fi only (confirmed in script output and VirtualBox Manager).
+    - `scp` + `chmod 600` (`600 debian:debian /home/debian/trapsig-sim/lab.json`, token never printed), `~/trapsig-sim/.venv` (`paramiko==5.1.0`), `list` smoke test (`7` scenarios).
+    - Negative isolation checks from `trapsig-attacker`: `ping 192.168.56.10` (`100% packet loss`), `ping 192.168.56.11` (`100% packet loss`), `curl http://192.168.56.10:3000` (timed out), `curl http://192.168.56.10:8000/health` (timed out).
+    - `sync` (`4` targets, `https://10.100.223.47:8443`), `preflight` (`4/4` HTTP 200 & confirmed in Central ES), `run benign` (`3/3`), `demo plc-tamper --wait 60` (`read_only`, `Changed step(s): 2/5`, `sensors=vm-a, pi, vm-c, vm-b`, outcome `effective`, reward `0.7818`).
+    - Detections attribution: all 10 returned detections showed `src_ip=10.100.223.28` (`R18`, `R06`, `R16`, `R17`, `R15`, `R02`, `R01`), not **Main PC** (`10.100.223.48`).
+    - Reset + repeat: `POST /api/data/clear` (`status=cleared`) + `POST /api/adaptation/reset` (`reset_nonce=17`, `active_actions={}`) + 15 s wait + repeat `demo plc-tamper --wait 60` -> `Confirmed adaptation: action=read_only (context=manipulation|ot, sensors=vm-c, pi, vm-b, demo_mode=True)`, `Changed step(s): 2/5`.
+  - **Not tested:** `trapsig.ps1 stop` gracefully shutting down `trapsig-attacker`, and uninstalling inherited Docker from `trapsig-attacker`.

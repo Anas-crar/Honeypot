@@ -79,11 +79,44 @@ def test_trapsig_ps1_parses_without_duplicates_or_missing_functions() -> None:
         "Invoke-ApiJson",
         "Wait-ForSshSafe",
         "Invoke-DemoReady",
+        "Test-SafeLabIpv4",
+        "Find-VmLabIp",
+        "Invoke-AddAttacker",
     )
     issues = _find_issues(info, required)
     assert not issues, f"install/windows/trapsig.ps1 issues: {issues}"
     actions = list(info.get("actions") or [])  # type: ignore[arg-type]
     assert "demo-ready" in actions, f"'demo-ready' missing from ValidateSet: {actions}"
+    assert "add-attacker" in actions, f"'add-attacker' missing from ValidateSet: {actions}"
+
+
+def test_add_attacker_safety_and_contract() -> None:
+    src = TRAPSIG_PS1.read_text(encoding="utf-8")
+    assert '"add-attacker" {' in src
+    assert "Invoke-AddAttacker" in src
+    assert "$AttackerVm = \"trapsig-attacker\"" in src
+    assert "$AttackerMemoryMb = 768" in src
+    assert "$AttackerCpus = 1" in src
+    assert "$AttackerRamWarnMb = 3328" in src
+    assert "--nic2 none" in src
+    assert "--nicpromisc1 deny" in src
+    assert "chmod 600 ~/trapsig-sim/lab.json" in src
+    assert "FreePhysicalMemory" in src
+    assert "Get-Content" not in src
+    assert "python3 -m venv ~/trapsig-sim/.venv" in src
+    assert "ToBase64String" in src
+    assert "base64 -d > ~/trapsig-attacker-install.sh" in src
+    # Ensure add-attacker never installs Docker/sensor agent or asks for a join code.
+    add_fn = src.split("function Invoke-AddAttacker {", 1)[1].split("function Provision-SensorVm", 1)[0]
+    assert "apt-get install -y docker" not in add_fn
+    assert "setup.sh" not in add_fn
+    assert "trapsig-sensor" not in add_fn
+    assert "JoinCommand" not in add_fn
+    assert "Ensure-VmRunning" not in add_fn
+    # Ensure demo-ready does not include trapsig-attacker yet.
+    demo_fn = src.split("function Invoke-DemoReady {", 1)[1].split("function Test-SafeLabIpv4", 1)[0]
+    assert "trapsig-attacker" not in demo_fn
+    assert "$AttackerVm" not in demo_fn
 
 
 def test_demo_ready_safety_and_contract() -> None:

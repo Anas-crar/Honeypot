@@ -10,7 +10,86 @@ Exact step-by-step commands, **what to say** to your audience, **where to look**
 | --- | --- |
 | **Main PC PowerShell** | Windows 11 PowerShell in `I:\Trapsig` (`cd I:\Trapsig`) |
 | **Main PC Browser** | Browser on Main PC at `http://192.168.56.10:3000` (Dashboard + APIs run inside **central VM**, not Windows) |
-| **Attacker Terminal** | Terminal on **attacker computer** (or Main PC PowerShell) on the same lab Wi-Fi / hotspot |
+| **Attacker Terminal** | Terminal on **attacker computer** (or **`trapsig-attacker`** VM — see below) on the same lab Wi-Fi / hotspot |
+
+---
+
+## Optional Separate Attacker VM (`trapsig-attacker`)
+
+Use a dedicated attacker VM instead of running the simulator directly from **Main PC** (`1 CPU`, `768 MB RAM`, one bridged Wi-Fi adapter only — **no Host-Only adapter**, **no Docker**, **no sensor agent**, **no join code**). It is **not** included in `demo-ready` yet.
+
+> [!NOTE]
+> **Status:** Static/contract checks and `Test-SafeLabIpv4` are **`tested here`**. Cloning (`nic2=none`), RAM warning prompt, Wi-Fi `scp` transfer + `chmod 600`, Python venv + `paramiko==5.1.0`, `192.168.56.x` negative isolation checks, `sync` / `preflight` / `run benign` / `demo plc-tamper --wait 60`, attacker IP attribution (`10.100.223.28`), and reset + repeat run are **`tested by owner on hardware`**. Graceful shutdown via `trapsig.ps1 stop` and uninstalling inherited `docker0` from `stage0-test` are **`not tested`**.
+
+> [!TIP]
+> Because the attacker VM uses DHCP on the lab Wi-Fi, its IP can change when your hotspot changes (for example `10.26.171.28` -> `10.100.223.28`). Re-export `lab.json` from `http://192.168.56.10:3000/settings` after a hotspot subnet change, and pass `-AttackerIp <NEW_IP>` if auto-discovery cannot find it.
+
+### 1. Create & Provision (`Main PC PowerShell`)
+
+Check free RAM first (`trapsig-attacker` needs `768 MB`; the script warns and asks for `YES` if free RAM is below `3328 MB` because **central VM** previously hit a soft lockup under memory/CPU pressure):
+
+```powershell
+cd I:\Trapsig
+.\install\windows\trapsig.ps1 doctor
+.\install\windows\trapsig.ps1 add-attacker
+```
+
+**How files transfer without a Host-Only adapter:**
+- `add-attacker` discovers `trapsig-attacker`'s bridged lab Wi-Fi IP via MAC/ARP matching (`Get-NetNeighbor`), or prompts you to run `ip -4 addr show` in the VirtualBox console (you can also re-run with `-AttackerIp <IP>`).
+- **Main PC** copies only `simulator/` and `lab.json` over the lab Wi-Fi using `scp` to `debian@<ATTACKER_LAB_IP>` (no `192.168.56.x`, token never printed).
+- Immediately after copying, the script runs `chmod 600 ~/trapsig-sim/lab.json` (owner-only permissions) and installs Python + `simulator/requirements.txt` inside `~/trapsig-sim/.venv`.
+- If SSH is stopped or restricted on `stage0-test`, open the `trapsig-attacker` VirtualBox console, run `sudo systemctl enable --now ssh`, remove `/etc/ssh/sshd_config.d/99-trapsig.conf` if present, and run `sudo systemctl restart ssh`.
+
+### 2. Verify Network Isolation (`trapsig-attacker` via SSH)
+
+```bash
+ssh debian@<ATTACKER_LAB_IP>
+ip -4 -br addr show
+stat -c '%a %U:%G %n' ~/trapsig-sim/lab.json
+command -v docker || echo "OK: no docker"
+# Every command below must FAIL / time out:
+ping -c 1 -W 2 192.168.56.10 || echo "OK: 192.168.56.10 unreachable"
+ping -c 1 -W 2 192.168.56.11 || echo "OK: 192.168.56.11 unreachable"
+curl -sS --max-time 3 http://192.168.56.10:3000 || echo "OK: dashboard unreachable"
+curl -sS --max-time 3 http://192.168.56.10:8000/health || echo "OK: admin API unreachable"
+```
+
+Success: only `lo` and `enp0s3` appear (no `192.168.56.x`), `lab.json` mode is `600`, no Docker is installed, and all four `192.168.56.x` checks fail.
+
+### 3. Run Simulator From `trapsig-attacker`
+
+```bash
+~/trapsig-sim/.venv/bin/python ~/trapsig-sim/trapsig_sim.py --lab ~/trapsig-sim/lab.json sync
+~/trapsig-sim/.venv/bin/python ~/trapsig-sim/trapsig_sim.py --lab ~/trapsig-sim/lab.json preflight
+~/trapsig-sim/.venv/bin/python ~/trapsig-sim/trapsig_sim.py --lab ~/trapsig-sim/lab.json run benign
+~/trapsig-sim/.venv/bin/python ~/trapsig-sim/trapsig_sim.py --lab ~/trapsig-sim/lab.json demo plc-tamper --wait 60
+```
+
+Confirm detections show `<ATTACKER_LAB_IP>` (not **Main PC**'s IP) on **Main PC Browser** (`http://192.168.56.10:3000/investigate`) or **Main PC PowerShell**:
+
+```powershell
+(Invoke-RestMethod "http://192.168.56.10:8000/api/detections?limit=10").detections | Select-Object src_ip, device_id, rule_id, summary
+```
+
+### 4. Reset & Repeat (`Main PC` then `trapsig-attacker`)
+
+Because `trapsig-attacker` cannot reach `192.168.56.10`, reset from **Main PC** (Dashboard or PowerShell), wait ~15 s, then re-run `demo plc-tamper --wait 60` on **`trapsig-attacker`**:
+
+```powershell
+# On Main PC PowerShell:
+$api = "http://192.168.56.10:8000"
+(Invoke-RestMethod "$api/api/detections?limit=10").detections | Select-Object src_ip, device_id, rule_id, summary
+Invoke-RestMethod -Method POST -Uri "$api/api/data/clear"
+Invoke-RestMethod -Method POST -Uri "$api/api/adaptation/reset"
+Start-Sleep -Seconds 15
+```
+
+```bash
+# On trapsig-attacker:
+~/trapsig-sim/.venv/bin/python ~/trapsig-sim/trapsig_sim.py --lab ~/trapsig-sim/lab.json demo plc-tamper --wait 60
+```
+
+> `.\install\windows\trapsig.ps1 stop` gracefully shuts down `trapsig-attacker` if it is running, while `start` does not auto-start it to protect Main PC RAM.
 
 ---
 

@@ -1,6 +1,6 @@
 ﻿param(
     [Parameter(Position = 0)]
-    [ValidateSet("install", "update", "backup", "add-sensor", "start", "stop", "status", "doctor", "demo-ready", "uninstall")]
+    [ValidateSet("install", "update", "backup", "add-sensor", "add-attacker", "start", "stop", "status", "doctor", "demo-ready", "uninstall")]
     [string]$Action = "status",
     [string]$BaseVm = "stage0-test",
     [ValidateSet("vm-a", "vm-b", "vm-c")]
@@ -10,6 +10,7 @@
     [string]$SshUser = "debian",
     [string]$PiSshUser = "berry",
     [string]$LabPath = "",
+    [string]$AttackerIp = "",
     [int]$TimeoutSeconds = 120,
     [switch]$DeleteVMs
 )
@@ -34,6 +35,10 @@ $SensorLabels = @{
 $AllSensorSlots = @("pi", "vm-a", "vm-b", "vm-c")
 $CentralApiBase = "http://${CentralHostOnlyIp}:8000"
 $DashboardUrl = "http://${CentralHostOnlyIp}:3000"
+$AttackerVm = "trapsig-attacker"
+$AttackerMemoryMb = 768
+$AttackerCpus = 1
+$AttackerRamWarnMb = 3328
 
 function Sync-RepoToCentral([string]$SshIp) {
     Write-Host "Syncing TRAPSIG repository to ${SshUser}@${SshIp} ..."
@@ -623,6 +628,270 @@ function Invoke-DemoReady {
     exit 1
 }
 
+function Test-SafeLabIpv4([string]$IpText) {
+    $clean = ([string]$IpText).Trim()
+    $parsed = $null
+    if (-not [System.Net.IPAddress]::TryParse($clean, [ref]$parsed)) { return $false }
+    if ($parsed.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) { return $false }
+    $b = $parsed.GetAddressBytes()
+    if ($b[0] -eq 192 -and $b[1] -eq 168 -and $b[2] -eq 56) { return $false }
+    if ($b[0] -eq 169 -and $b[1] -eq 254) { return $false }
+    if ($b[0] -eq 127 -or $b[0] -eq 0) { return $false }
+    $isRfc1918 = ($b[0] -eq 10) -or ($b[0] -eq 172 -and $b[1] -ge 16 -and $b[1] -le 31) -or ($b[0] -eq 192 -and $b[1] -eq 168)
+    return $isRfc1918
+}
+
+function Get-ActiveWifiIpv4Prefix($WifiAdapter) {
+    $addr = Get-NetIPAddress -InterfaceIndex $WifiAdapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Where-Object { Test-SafeLabIpv4 $_.IPAddress } |
+        Select-Object -First 1
+    if (-not $addr) { return $null }
+    $parts = $addr.IPAddress.Split(".")
+    if ($parts.Length -ne 4) { return $null }
+    return "$($parts[0]).$($parts[1]).$($parts[2])"
+}
+
+function Invoke-SubnetSweep([string]$Prefix) {
+    $pingers = New-Object System.Collections.Generic.List[System.Net.NetworkInformation.Ping]
+    $tasks = New-Object System.Collections.Generic.List[System.Threading.Tasks.Task]
+    try {
+        foreach ($i in 1..254) {
+            $p = New-Object System.Net.NetworkInformation.Ping
+            $pingers.Add($p)
+            $tasks.Add($p.SendPingAsync("${Prefix}.${i}", 400))
+        }
+        [void][System.Threading.Tasks.Task]::WaitAll($tasks.ToArray(), 2500)
+    } catch {
+    } finally {
+        foreach ($p in $pingers) {
+            try { $p.Dispose() } catch { }
+        }
+    }
+}
+
+function Find-VmLabIp([string]$VmName, $WifiAdapter) {
+    $gpOut = & $VBox guestproperty get $VmName "/VirtualBox/GuestInfo/Net/0/V4/IP" 2>$null
+    if ($gpOut -match '^Value:\s*(\d+\.\d+\.\d+\.\d+)') {
+        $gpIp = $Matches[1]
+        if (Test-SafeLabIpv4 $gpIp) { return $gpIp }
+    }
+    $macLine = (& $VBox showvminfo $VmName --machinereadable | Select-String '^macaddress1=') | Select-Object -First 1
+    if (-not $macLine) { return $null }
+    $mac = ($macLine -replace '.*="(.*)"', '$1') -replace '(..)', '$1-' -replace '-$', ''
+    $nbr = Get-NetNeighbor -AddressFamily IPv4 -InterfaceIndex $WifiAdapter.ifIndex -ErrorAction SilentlyContinue |
+        Where-Object { $_.LinkLayerAddress -ieq $mac -and (Test-SafeLabIpv4 $_.IPAddress) } |
+        Select-Object -First 1
+    if ($nbr) { return $nbr.IPAddress }
+
+    $prefix = Get-ActiveWifiIpv4Prefix $WifiAdapter
+    if ($prefix) {
+        Invoke-SubnetSweep $prefix
+        $nbr = Get-NetNeighbor -AddressFamily IPv4 -InterfaceIndex $WifiAdapter.ifIndex -ErrorAction SilentlyContinue |
+            Where-Object { $_.LinkLayerAddress -ieq $mac -and (Test-SafeLabIpv4 $_.IPAddress) } |
+            Select-Object -First 1
+        if ($nbr) { return $nbr.IPAddress }
+    }
+    return $null
+}
+
+function Wait-ForLabIp([string]$VmName, $WifiAdapter, [int]$MaxWaitSec = 45) {
+    Write-Host "Discovering bridged lab Wi-Fi IP for $VmName (no Host-Only adapter)..."
+    $deadline = (Get-Date).AddSeconds($MaxWaitSec)
+    while ((Get-Date) -lt $deadline) {
+        $ip = Find-VmLabIp $VmName $WifiAdapter
+        if ($ip) { return $ip }
+        Start-Sleep 3
+    }
+    return $null
+}
+
+function Test-TcpPort([string]$HostIp, [int]$Port, [int]$TimeoutMs = 1500) {
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $iar = $client.BeginConnect($HostIp, $Port, $null, $null)
+        if (-not $iar.AsyncWaitHandle.WaitOne($TimeoutMs, $false)) { return $false }
+        $client.EndConnect($iar)
+        return $true
+    } catch {
+        return $false
+    } finally {
+        $client.Close()
+    }
+}
+
+function Invoke-AddAttacker {
+    Write-Host "=== TRAPSIG Attacker VM Setup ($AttackerVm) ==="
+    $wifi = Get-WifiAdapter
+    if (-not $wifi) {
+        throw "Connect Main PC to the lab Wi-Fi network before running add-attacker."
+    }
+    $effectiveLab = if ($LabPath) { $LabPath } else { Join-Path $RepoRoot "lab.json" }
+    if (-not (Test-Path $effectiveLab)) {
+        throw "lab.json not found at $effectiveLab. Export Simulator Pack from ${DashboardUrl}/settings first (do not commit lab.json)."
+    }
+
+    $vms = & $VBox list vms
+    $running = & $VBox list runningvms
+    $exists = [bool]($vms -match [regex]::Escape("`"$AttackerVm`""))
+    $isRunning = [bool]($running -match [regex]::Escape("`"$AttackerVm`""))
+
+    if (-not $isRunning) {
+        $os = Get-CimInstance Win32_OperatingSystem
+        $freeRamMb = [math]::Round($os.FreePhysicalMemory / 1024, 0)
+        Write-Host "[INFO] Main PC free RAM: ${freeRamMb} MB ($AttackerVm needs ${AttackerMemoryMb} MB; warning threshold: ${AttackerRamWarnMb} MB)."
+        if ($freeRamMb -lt $AttackerRamWarnMb) {
+            Write-Host "[WARN] Free RAM (${freeRamMb} MB) is below ${AttackerRamWarnMb} MB (2560 MB base target + ${AttackerMemoryMb} MB for $AttackerVm)."
+            Write-Host "[WARN] Starting another VM may slow Windows or risk a CPU soft lockup on $CentralVm."
+            if ($freeRamMb -lt 1536) {
+                Write-Host "[WARN] Free RAM is critically low (< 1536 MB). Close unused apps before continuing."
+            }
+            $confirmRam = Read-Host "Type YES to continue starting $AttackerVm anyway"
+            if (([string]$confirmRam).Trim().ToUpper() -ne "YES") {
+                Write-Host "Aborted before cloning or starting $AttackerVm."
+                exit 1
+            }
+        }
+    }
+
+    if (-not $exists) {
+        if (-not ($vms -match [regex]::Escape("`"$BaseVm`""))) {
+            throw "Base VM '$BaseVm' not found in VirtualBox. Create '$BaseVm' first or pass -BaseVm <name>."
+        }
+        Write-Host "Cloning $AttackerVm from $BaseVm (1 CPU, ${AttackerMemoryMb} MB RAM, bridged Wi-Fi only, no Host-Only adapter)..."
+        & $VBox clonevm $BaseVm --name $AttackerVm --register
+        if ($LASTEXITCODE -ne 0) { throw "Failed to clone $BaseVm to $AttackerVm." }
+        & $VBox modifyvm $AttackerVm --memory $AttackerMemoryMb --cpus $AttackerCpus `
+            --nic1 bridged --bridgeadapter1 $wifi.InterfaceDescription --nicpromisc1 deny `
+            --nic2 none --nic3 none --nic4 none
+        if ($LASTEXITCODE -ne 0) { throw "Failed to configure network/resources on $AttackerVm." }
+    } elseif (-not $isRunning) {
+        Write-Host "Ensuring $AttackerVm uses ${AttackerMemoryMb} MB RAM, $AttackerCpus CPU, and bridged Wi-Fi only (no Host-Only adapter)..."
+        & $VBox modifyvm $AttackerVm --memory $AttackerMemoryMb --cpus $AttackerCpus `
+            --nic1 bridged --bridgeadapter1 $wifi.InterfaceDescription --nicpromisc1 deny `
+            --nic2 none --nic3 none --nic4 none
+        if ($LASTEXITCODE -ne 0) { throw "Failed to update settings on $AttackerVm." }
+    }
+
+    $vmInfo = & $VBox showvminfo $AttackerVm --machinereadable
+    if (-not ($vmInfo -match '^nic2="none"$') -or ($vmInfo -match '^hostonlyadapter')) {
+        throw "Safety check failed: $AttackerVm appears to have a second or Host-Only adapter attached."
+    }
+    Write-Host "[PASS] Verified $AttackerVm has no Host-Only adapter (nic2=none)."
+
+    if (-not $isRunning) {
+        Write-Host "Starting $AttackerVm headless..."
+        & $VBox startvm $AttackerVm --type headless
+        if ($LASTEXITCODE -ne 0) { throw "Failed to start $AttackerVm." }
+        Start-Sleep 4
+    } else {
+        Write-Host "[INFO] $AttackerVm is already running."
+    }
+
+    $targetIp = ""
+    if ($AttackerIp) {
+        if (-not (Test-SafeLabIpv4 $AttackerIp)) {
+            throw "Refusing invalid or Host-Only -AttackerIp '$AttackerIp'. Provide a private lab Wi-Fi IPv4 address (not 192.168.56.x)."
+        }
+        $targetIp = $AttackerIp.Trim()
+    } else {
+        $targetIp = Wait-ForLabIp $AttackerVm $wifi 45
+        if (-not $targetIp) {
+            Write-Host ""
+            Write-Host "Could not auto-detect $AttackerVm's lab Wi-Fi IP."
+            Write-Host "1. Open VirtualBox on Main PC, double-click '$AttackerVm', and log in as '$SshUser'."
+            Write-Host "2. Run: ip -4 addr show"
+            Write-Host "   Confirm there is NO enp0s8 / 192.168.56.x address, and note the IP on enp0s3."
+            $manualIp = Read-Host "Enter $AttackerVm lab Wi-Fi IP (or press Enter to abort)"
+            if (-not $manualIp) {
+                Write-Host "Aborted. Re-run with -AttackerIp <ip> once you have the address."
+                exit 1
+            }
+            if (-not (Test-SafeLabIpv4 $manualIp)) {
+                throw "Refusing invalid or Host-Only IP '$manualIp'. Provide a private lab Wi-Fi IPv4 address (not 192.168.56.x)."
+            }
+            $targetIp = $manualIp.Trim()
+        }
+    }
+
+    Write-Host "[INFO] Using $AttackerVm lab Wi-Fi IP: $targetIp"
+    if (-not (Test-TcpPort $targetIp 22 2000)) {
+        Write-Host ""
+        Write-Host "[WARN] SSH port 22 is not reachable at ${targetIp}:22."
+        Write-Host "If SSH is stopped or locked to a Host-Only IP, open the '$AttackerVm' console in VirtualBox and run:"
+        Write-Host "  sudo systemctl enable --now ssh"
+        Write-Host "  ls -l /etc/ssh/sshd_config.d/"
+        Write-Host "  (If 99-trapsig.conf exists on $AttackerVm, remove it and run: sudo systemctl restart ssh)"
+        $retry = Read-Host "Press Enter to retry SSH connection (or type Q to abort)"
+        if (([string]$retry).Trim().ToUpper() -eq "Q" -or -not (Test-TcpPort $targetIp 22 2500)) {
+            throw "SSH unreachable on ${targetIp}:22. Check Wi-Fi hotspot client isolation and SSH service, then re-run: .\install\windows\trapsig.ps1 add-attacker -AttackerIp $targetIp"
+        }
+    }
+
+    Write-Host "Transferring simulator/ and lab.json over bridged lab Wi-Fi to ${SshUser}@${targetIp} (lab.json token is never printed)..."
+    $simTar = Join-Path $env:TEMP "trapsig-sim.tar.gz"
+    Push-Location $RepoRoot
+    try {
+        if (Test-Path $simTar) { Remove-Item $simTar -Force }
+        tar --exclude=__pycache__ --exclude=.pytest_cache --exclude=tests -czf $simTar simulator
+        if ($LASTEXITCODE -ne 0) { throw "Failed to pack simulator/ archive." }
+        scp -o StrictHostKeyChecking=accept-new $simTar "${SshUser}@${targetIp}:~/trapsig-sim.tar.gz"
+        if ($LASTEXITCODE -ne 0) { throw "Failed to copy simulator/ to ${SshUser}@${targetIp}." }
+        scp -o StrictHostKeyChecking=accept-new $effectiveLab "${SshUser}@${targetIp}:~/lab.json.upload"
+        if ($LASTEXITCODE -ne 0) { throw "Failed to copy lab.json to ${SshUser}@${targetIp}." }
+    } finally {
+        if (Test-Path $simTar) { Remove-Item $simTar -Force }
+        Pop-Location
+    }
+
+    Write-Host "Locking lab.json permissions (600), checking isolation, and installing Python + simulator requirements on $AttackerVm (no Docker, no agent, no join code)..."
+    $remoteCmd = @'
+set -e
+mkdir -p ~/trapsig-sim
+mv -f ~/lab.json.upload ~/trapsig-sim/lab.json
+chmod 600 ~/trapsig-sim/lab.json
+tar -xzf ~/trapsig-sim.tar.gz -C ~/trapsig-sim --strip-components=1
+rm -f ~/trapsig-sim.tar.gz
+echo "--- lab.json permissions (contents/token hidden) ---"
+stat -c '%a %U:%G %n' ~/trapsig-sim/lab.json
+echo "--- Network interfaces (confirm NO 192.168.56.x) ---"
+ip -4 -br addr show
+if ip -4 addr show | grep -q '192\.168\.56\.'; then
+  echo "ERROR: Found 192.168.56.x address on attacker VM!"
+  exit 1
+fi
+if command -v docker >/dev/null 2>&1; then
+  echo "WARN: docker binary already exists on base image; add-attacker does NOT install or use Docker."
+fi
+echo "--- Setting hostname and installing Python venv + simulator requirements ---"
+sudo hostnamectl set-hostname trapsig-attacker
+sudo apt-get update
+sudo apt-get install -y python3 python3-venv python3-pip
+if [ ! -d ~/trapsig-sim/.venv ]; then
+  python3 -m venv ~/trapsig-sim/.venv
+fi
+~/trapsig-sim/.venv/bin/pip install --upgrade pip
+~/trapsig-sim/.venv/bin/pip install -r ~/trapsig-sim/requirements.txt
+echo "--- Simulator smoke test (scenario list only) ---"
+~/trapsig-sim/.venv/bin/python ~/trapsig-sim/trapsig_sim.py --lab ~/trapsig-sim/lab.json list
+'@
+    $remoteScript = ($remoteCmd -replace "`r", "")
+    $remoteB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($remoteScript))
+    ssh -t "${SshUser}@${targetIp}" "echo $remoteB64 | base64 -d > ~/trapsig-attacker-install.sh && bash ~/trapsig-attacker-install.sh; rc=`$?; rm -f ~/trapsig-attacker-install.sh; exit `$rc"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Setup inside $AttackerVm failed (exit $LASTEXITCODE)."
+    }
+
+    Write-Host ""
+    Write-Host "=== $AttackerVm ready at $targetIp ==="
+    Write-Host "SSH in from Main PC PowerShell:"
+    Write-Host "  ssh ${SshUser}@${targetIp}"
+    Write-Host "Then run inside ${AttackerVm}:"
+    Write-Host "  ~/trapsig-sim/.venv/bin/python ~/trapsig-sim/trapsig_sim.py --lab ~/trapsig-sim/lab.json sync"
+    Write-Host "  ~/trapsig-sim/.venv/bin/python ~/trapsig-sim/trapsig_sim.py --lab ~/trapsig-sim/lab.json preflight"
+    Write-Host "  ~/trapsig-sim/.venv/bin/python ~/trapsig-sim/trapsig_sim.py --lab ~/trapsig-sim/lab.json run benign"
+    Write-Host "  ~/trapsig-sim/.venv/bin/python ~/trapsig-sim/trapsig_sim.py --lab ~/trapsig-sim/lab.json demo plc-tamper --wait 60"
+}
+
 function Provision-SensorVm([string]$TargetId, [string]$JoinCmd) {
     $vmName = "trapsig-$TargetId"
     $staticIp = $SensorHostOnlyIps[$TargetId]
@@ -676,6 +945,7 @@ switch ($Action) {
     }
     "stop" {
         $running = & $VBox list runningvms
+        if ($running -match [regex]::Escape("`"$AttackerVm`"")) { & $VBox controlvm $AttackerVm acpipowerbutton }
         foreach ($slot in $SensorHostOnlyIps.Keys) {
             $vm = "trapsig-$slot"
             if ($running -match [regex]::Escape("`"$vm`"")) { & $VBox controlvm $vm acpipowerbutton }
@@ -699,6 +969,9 @@ switch ($Action) {
                 }
             }
         }
+    }
+    "add-attacker" {
+        Invoke-AddAttacker
     }
     "add-sensor" {
         if ($AllSensors) {
